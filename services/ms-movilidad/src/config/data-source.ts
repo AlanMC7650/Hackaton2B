@@ -9,7 +9,7 @@ export const AppDataSource = new DataSource({
   username: process.env.DB_USER ?? 'urbanflow',
   password: process.env.DB_PASSWORD ?? 'urbanflow_pass',
   database: process.env.DB_NAME ?? 'urbanflow_movilidad',
-  synchronize: false,
+  synchronize: true,
   logging: process.env.NODE_ENV === 'development',
   entities: [VehiculoCompartido],
   migrations: ['dist/migrations/*.js'],
