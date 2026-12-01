@@ -1,12 +1,16 @@
 import 'reflect-metadata';
 import express from 'express';
-import { errorHandler, extractAuthContext } from '@urbanflow/shared';
-import { initDataSource } from './config/data-source';
+import {
+  errorHandler,
+  extractAuthContext,
+  KafkaEventProducer,
+} from '@urbanflow/shared';
+import { AppDataSource, initDataSource } from './config/data-source';
 import { SemaforosController } from './controllers/semaforos.controller';
+import { startKafkaConsumers } from './kafka/consumers';
 import { SemaforosRepository } from './repositories/semaforos.repository';
 import { createSemaforosRouter } from './routes/semaforos.routes';
 import { SemaforosService } from './services/semaforos.service';
-import { startKafkaConsumers } from './kafka/consumers';
 
 const app = express();
 const PORT = Number(process.env.PORT ?? 3005);
@@ -14,8 +18,9 @@ const PORT = Number(process.env.PORT ?? 3005);
 app.use(express.json());
 app.use(extractAuthContext);
 
+const producer = new KafkaEventProducer('urbanflow-ms-semaforos');
 const repository = new SemaforosRepository();
-const service = new SemaforosService(repository);
+const service = new SemaforosService(repository, producer);
 const controller = new SemaforosController(service);
 
 app.get('/health', (_req, res) => {
@@ -23,7 +28,8 @@ app.get('/health', (_req, res) => {
     service: 'ms-semaforos',
     hu: 'HU-07',
     owner: 'I4',
-    status: 'ok',
+    status: AppDataSource.isInitialized ? 'ok' : 'degraded',
+    dbConnected: AppDataSource.isInitialized,
     timestamp: new Date().toISOString(),
   });
 });
@@ -43,9 +49,10 @@ async function bootstrap(): Promise<void> {
   }
 
   try {
-    await startKafkaConsumers();
+    await producer.connect();
+    await startKafkaConsumers(service);
   } catch (error) {
-    console.error('[ms-semaforos] Kafka consumer warning:', error);
+    console.error('[ms-semaforos] Kafka startup warning:', error);
   }
 }
 

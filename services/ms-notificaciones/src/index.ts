@@ -1,12 +1,17 @@
 import 'reflect-metadata';
 import express from 'express';
-import { errorHandler, extractAuthContext } from '@urbanflow/shared';
-import { initDataSource } from './config/data-source';
+import {
+  errorHandler,
+  extractAuthContext,
+  KafkaEventProducer,
+} from '@urbanflow/shared';
+import { AppDataSource, initDataSource } from './config/data-source';
 import { NotificacionesController } from './controllers/notificaciones.controller';
+import { startKafkaConsumers } from './kafka/consumers';
 import { NotificacionesRepository } from './repositories/notificaciones.repository';
 import { createNotificacionesRouter } from './routes/notificaciones.routes';
 import { NotificacionesService } from './services/notificaciones.service';
-import { startKafkaConsumers } from './kafka/consumers';
+import { SseHub } from './sse/sseHub';
 
 const app = express();
 const PORT = Number(process.env.PORT ?? 3008);
@@ -14,8 +19,10 @@ const PORT = Number(process.env.PORT ?? 3008);
 app.use(express.json());
 app.use(extractAuthContext);
 
+const sseHub = new SseHub();
+const producer = new KafkaEventProducer('urbanflow-ms-notificaciones');
 const repository = new NotificacionesRepository();
-const service = new NotificacionesService(repository);
+const service = new NotificacionesService(repository, sseHub, producer);
 const controller = new NotificacionesController(service);
 
 app.get('/health', (_req, res) => {
@@ -23,7 +30,9 @@ app.get('/health', (_req, res) => {
     service: 'ms-notificaciones',
     hu: 'HU-10',
     owner: 'I4',
-    status: 'ok',
+    status: AppDataSource.isInitialized ? 'ok' : 'degraded',
+    dbConnected: AppDataSource.isInitialized,
+    sseClients: sseHub.getConnectedClientsCount(),
     timestamp: new Date().toISOString(),
   });
 });
@@ -43,9 +52,10 @@ async function bootstrap(): Promise<void> {
   }
 
   try {
-    await startKafkaConsumers();
+    await producer.connect();
+    await startKafkaConsumers(service);
   } catch (error) {
-    console.error('[ms-notificaciones] Kafka consumer warning:', error);
+    console.error('[ms-notificaciones] Kafka startup warning:', error);
   }
 }
 

@@ -1,7 +1,11 @@
 import 'reflect-metadata';
 import express from 'express';
-import { errorHandler, extractAuthContext } from '@urbanflow/shared';
-import { initDataSource } from './config/data-source';
+import {
+  errorHandler,
+  extractAuthContext,
+  KafkaEventProducer,
+} from '@urbanflow/shared';
+import { AppDataSource, initDataSource } from './config/data-source';
 import { MovilidadController } from './controllers/movilidad.controller';
 import { MovilidadRepository } from './repositories/movilidad.repository';
 import { createMovilidadRouter } from './routes/movilidad.routes';
@@ -13,8 +17,9 @@ const PORT = Number(process.env.PORT ?? 3006);
 app.use(express.json());
 app.use(extractAuthContext);
 
+const producer = new KafkaEventProducer('urbanflow-ms-movilidad');
 const repository = new MovilidadRepository();
-const service = new MovilidadService(repository);
+const service = new MovilidadService(repository, producer);
 const controller = new MovilidadController(service);
 
 app.get('/health', (_req, res) => {
@@ -22,7 +27,8 @@ app.get('/health', (_req, res) => {
     service: 'ms-movilidad',
     hu: 'HU-08',
     owner: 'I4',
-    status: 'ok',
+    status: AppDataSource.isInitialized ? 'ok' : 'degraded',
+    dbConnected: AppDataSource.isInitialized,
     timestamp: new Date().toISOString(),
   });
 });
@@ -37,8 +43,15 @@ async function bootstrap(): Promise<void> {
 
   try {
     await initDataSource();
+    service.startExpirationSweeper(30_000);
   } catch (error) {
     console.error('[ms-movilidad] DB init warning:', error);
+  }
+
+  try {
+    await producer.connect();
+  } catch (error) {
+    console.error('[ms-movilidad] Kafka producer startup warning:', error);
   }
 }
 
