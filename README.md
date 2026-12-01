@@ -32,6 +32,22 @@ npm run up
 | `ms-notificaciones` | `3008` | `/api/notificaciones` | PostgreSQL (`urbanflow_notificaciones`) + SSE | HU-10 | MVP 3 | I4 |
 | `ms-analitica` | `3009` | `/api/analitica` | TimescaleDB (`urbanflow_analitica`) | HU-11 | MVP 3 | I5 |
 
+## Roles de base de datos (HU-01 CA-02)
+
+Cada servicio entra con su propio rol, que es dueño de su base y no puede conectarse a las demás. `urbanflow` queda solo como administrador.
+
+| Rol | Contraseña | Base |
+|---|---|---|
+| `svc_telemetria`, `svc_congestion`, `svc_analitica` | `<rol>_pass` | TimescaleDB, `urbanflow_<servicio>` |
+| `svc_pagos`, `svc_auditoria`, `svc_semaforos`, `svc_movilidad`, `svc_notificaciones` | `<rol>_pass` | PostgreSQL, `urbanflow_<servicio>` |
+| `auditor_app` | `auditor_app_pass` | `urbanflow_auditoria`, solo `SELECT` e `INSERT` |
+
+Los scripts `infra/*/02-roles.sql` solo corren con volúmenes nuevos: si ya levantaste antes, usa `npm run down` (borra los volúmenes) y luego `npm run up`.
+
+## Simuladores (HU-02)
+
+Detalle de endpoints y del catálogo común de paradas, corredores, líneas y semáforos en [docs/ARQUITECTURA.md](./docs/ARQUITECTURA.md).
+
 ## Topicos de Kafka (Redpanda)
 
 1. `vehiculo.posicion` — `simuladores` -> `ms-telemetria`, `ms-congestion`, `ms-analitica`

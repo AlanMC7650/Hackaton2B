@@ -37,13 +37,21 @@ async function bootstrap(): Promise<void> {
     console.log(`[simuladores] Listening on port ${PORT}`);
   });
 
-  try {
-    await producer.connect();
-    await ntcipService.start();
-    gpsService.start(2000);
-    console.log('[simuladores] GPS (20 buses + 5 metro / 2s) and NTCIP 256B simulator active');
-  } catch (error) {
-    console.error('[simuladores] Kafka startup warning (will retry when broker is up):', error);
+  // Reintenta hasta que Redpanda este disponible.
+  for (let intento = 1; ; intento += 1) {
+    try {
+      await producer.connect();
+      await ntcipService.start();
+      gpsService.start(2000);
+      console.log('[simuladores] GPS (20 buses + 5 metro / 2s) y NTCIP 256B activos');
+      return;
+    } catch (error) {
+      console.error(
+        `[simuladores] Kafka no disponible (intento ${intento}), reintento en 5 s:`,
+        (error as Error).message,
+      );
+      await new Promise((r) => setTimeout(r, 5000));
+    }
   }
 }
 
