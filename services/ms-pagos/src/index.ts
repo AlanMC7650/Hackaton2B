@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import express from 'express';
 import { errorHandler, extractAuthContext } from '@urbanflow/shared';
+import { iniciarPublicador } from './kafka/outbox';
 import { initDataSource } from './config/data-source';
 import { PagosController } from './controllers/pagos.controller';
 import { PagosRepository } from './repositories/pagos.repository';
@@ -31,15 +32,14 @@ app.use('/', createPagosRouter(controller));
 app.use(errorHandler);
 
 async function bootstrap(): Promise<void> {
+  await initDataSource();
   app.listen(PORT, () => {
     console.log('[ms-pagos] Listening on port ' + PORT);
   });
-
-  try {
-    await initDataSource();
-  } catch (error) {
-    console.error('[ms-pagos] DB init warning:', error);
-  }
+  iniciarPublicador();
 }
 
-void bootstrap();
+void bootstrap().catch((error) => {
+  console.error('[ms-pagos] Error de inicialización:', error);
+  process.exit(1);
+});

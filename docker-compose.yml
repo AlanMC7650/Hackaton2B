@@ -243,8 +243,6 @@ services:
       args:
         SERVICE_NAME: ms-pagos
     container_name: urbanflow-ms-pagos
-    ports:
-      - "3003:3003"
     environment:
       PORT: 3003
       KAFKA_BROKERS: redpanda:9092
@@ -271,8 +269,6 @@ services:
       args:
         SERVICE_NAME: ms-auditoria
     container_name: urbanflow-ms-auditoria
-    ports:
-      - "3004:3004"
     environment:
       PORT: 3004
       KAFKA_BROKERS: redpanda:9092

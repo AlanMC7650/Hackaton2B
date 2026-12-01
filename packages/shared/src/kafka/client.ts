@@ -89,7 +89,7 @@ export class KafkaEventConsumer {
   async subscribe<T extends KafkaTopic>(
     topics: T[],
     handler: TypedEventHandler<T>,
-    options?: { fromBeginning?: boolean },
+    options?: { fromBeginning?: boolean; propagateHandlerErrors?: boolean },
   ): Promise<void> {
     if (!this.connected) {
       await this.connect();
@@ -105,8 +105,14 @@ export class KafkaEventConsumer {
     await this.consumer.run({
       eachMessage: async ({ topic, partition, message }) => {
         if (!message.value) return;
+        let parsed: KafkaEventMap[T];
         try {
-          const parsed = JSON.parse(message.value.toString('utf8')) as KafkaEventMap[T];
+          parsed = JSON.parse(message.value.toString('utf8')) as KafkaEventMap[T];
+        } catch (error) {
+          console.error(`[KafkaConsumer][${topic}] Invalid JSON:`, error);
+          return;
+        }
+        try {
           await handler(parsed, {
             topic: topic as T,
             partition,
@@ -115,6 +121,7 @@ export class KafkaEventConsumer {
           });
         } catch (error) {
           console.error(`[KafkaConsumer][${topic}] Error processing message:`, error);
+          if (options?.propagateHandlerErrors) throw error;
         }
       },
     });
