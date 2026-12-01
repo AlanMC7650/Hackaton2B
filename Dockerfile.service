@@ -1,0 +1,32 @@
+FROM node:22-alpine AS builder
+
+ARG SERVICE_NAME
+WORKDIR /app
+
+COPY package.json tsconfig.base.json ./
+COPY packages/shared/package.json packages/shared/
+COPY services/${SERVICE_NAME}/package.json services/${SERVICE_NAME}/
+
+RUN npm install --workspace=@urbanflow/shared --workspace=@urbanflow/${SERVICE_NAME} --include-workspace-root
+
+COPY packages/shared packages/shared
+COPY services/${SERVICE_NAME} services/${SERVICE_NAME}
+
+RUN npm run build --workspace=@urbanflow/shared
+RUN npm run build --workspace=@urbanflow/${SERVICE_NAME}
+
+FROM node:22-alpine AS runner
+
+ARG SERVICE_NAME
+ENV NODE_ENV=production
+ENV SERVICE_NAME=${SERVICE_NAME}
+WORKDIR /app
+
+COPY --from=builder /app/package.json ./
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/packages/shared/package.json ./packages/shared/
+COPY --from=builder /app/packages/shared/dist ./packages/shared/dist
+COPY --from=builder /app/services/${SERVICE_NAME}/package.json ./services/${SERVICE_NAME}/
+COPY --from=builder /app/services/${SERVICE_NAME}/dist ./services/${SERVICE_NAME}/dist
+
+CMD ["sh", "-c", "node services/${SERVICE_NAME}/dist/index.js"]

@@ -1,0 +1,35 @@
+{
+  "name": "urbanflow-backend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "UrbanFlow Technologies Ltda. - Plataforma Inteligente de Movilidad Urbana (Microservicios + Kafka)",
+  "workspaces": [
+    "packages/*",
+    "services/*"
+  ],
+  "scripts": {
+    "build:shared": "npm run build --workspace=@urbanflow/shared",
+    "build": "npm run build:shared && npm run build --workspaces --if-present",
+    "typecheck": "npm run build:shared && npm run typecheck --workspaces --if-present",
+    "dev:gateway": "npm run dev --workspace=@urbanflow/api-gateway",
+    "dev:simuladores": "npm run dev --workspace=@urbanflow/simuladores",
+    "dev:telemetria": "npm run dev --workspace=@urbanflow/ms-telemetria",
+    "dev:rutas": "npm run dev --workspace=@urbanflow/ms-rutas",
+    "dev:pagos": "npm run dev --workspace=@urbanflow/ms-pagos",
+    "dev:auditoria": "npm run dev --workspace=@urbanflow/ms-auditoria",
+    "dev:semaforos": "npm run dev --workspace=@urbanflow/ms-semaforos",
+    "dev:movilidad": "npm run dev --workspace=@urbanflow/ms-movilidad",
+    "dev:congestion": "npm run dev --workspace=@urbanflow/ms-congestion",
+    "dev:notificaciones": "npm run dev --workspace=@urbanflow/ms-notificaciones",
+    "dev:analitica": "npm run dev --workspace=@urbanflow/ms-analitica",
+    "infra:up": "docker compose up -d redpanda redpanda-init postgres timescaledb neo4j minio minio-init",
+    "infra:down": "docker compose down",
+    "up": "docker compose up --build",
+    "down": "docker compose down -v"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}

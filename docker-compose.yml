@@ -1,0 +1,441 @@
+services:
+  # =========================================================================
+  # INFRASTRUCTURE LAYER (Event Streaming + Polyglot Persistence + Data Lake)
+  # =========================================================================
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.5
+    container_name: urbanflow-redpanda
+    command:
+      - redpanda
+      - start
+      - --kafka-addr internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr internal://redpanda:9092,external://localhost:19092
+      - --pandaproxy-addr internal://0.0.0.0:8082,external://0.0.0.0:18082
+      - --advertise-pandaproxy-addr internal://redpanda:8082,external://localhost:18082
+      - --smp 1
+      - --memory 512M
+      - --reserve-memory 0M
+      - --overprovisioned
+      - --node-id 0
+      - --check=false
+    ports:
+      - "19092:19092"
+      - "18082:18082"
+      - "9644:9644"
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - urbanflow-net
+
+  redpanda-init:
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.5
+    container_name: urbanflow-redpanda-init
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    volumes:
+      - ./infra/redpanda/init-topics.sh:/init-topics.sh:ro
+    entrypoint: ["/bin/sh", "/init-topics.sh"]
+    networks:
+      - urbanflow-net
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: urbanflow-postgres
+    environment:
+      POSTGRES_USER: ${PG_USER:-urbanflow}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-urbanflow_pass}
+      POSTGRES_DB: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./infra/postgres/init-databases.sql:/docker-entrypoint-initdb.d/01-init-databases.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PG_USER:-urbanflow}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - urbanflow-net
+
+  timescaledb:
+    image: timescale/timescaledb:latest-pg16
+    container_name: urbanflow-timescaledb
+    environment:
+      POSTGRES_USER: ${TS_USER:-urbanflow}
+      POSTGRES_PASSWORD: ${TS_PASSWORD:-urbanflow_pass}
+      POSTGRES_DB: postgres
+    ports:
+      - "5433:5432"
+    volumes:
+      - ts_data:/var/lib/postgresql/data
+      - ./infra/timescale/init-databases.sql:/docker-entrypoint-initdb.d/01-init-databases.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${TS_USER:-urbanflow}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - urbanflow-net
+
+  neo4j:
+    image: neo4j:5.24-community
+    container_name: urbanflow-neo4j
+    environment:
+      NEO4J_AUTH: ${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-urbanflow_neo4j}
+      NEO4J_server_memory_heap_initial__size: 256m
+      NEO4J_server_memory_heap_max__size: 512m
+      NEO4J_server_memory_pagecache_size: 256m
+    ports:
+      - "7474:7474"
+      - "7687:7687"
+    volumes:
+      - neo4j_data:/data
+      - ./infra/neo4j:/var/lib/neo4j/import/seed:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:7474 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    networks:
+      - urbanflow-net
+
+  minio:
+    image: minio/minio:latest
+    container_name: urbanflow-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-urbanflow}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-urbanflow_minio}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - urbanflow-net
+
+  minio-init:
+    image: minio/mc:latest
+    container_name: urbanflow-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    volumes:
+      - ./infra/minio:/seed:ro
+    entrypoint: ["/bin/sh", "/seed/init-datalake.sh"]
+    networks:
+      - urbanflow-net
+
+  # =========================================================================
+  # GATEWAY & SIMULATORS (I1: HU-01, HU-02)
+  # =========================================================================
+  api-gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile.service
+      args:
+        SERVICE_NAME: api-gateway
+    container_name: urbanflow-api-gateway
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: 3000
+      JWT_SECRET: ${JWT_SECRET:-urbanflow-hackathon-2026-super-secret-key}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-8h}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173}
+      MS_TELEMETRIA_URL: http://ms-telemetria:3001
+      MS_RUTAS_URL: http://ms-rutas:3002
+      MS_PAGOS_URL: http://ms-pagos:3003
+      MS_AUDITORIA_URL: http://ms-auditoria:3004
+      MS_SEMAFOROS_URL: http://ms-semaforos:3005
+      MS_MOVILIDAD_URL: http://ms-movilidad:3006
+      MS_CONGESTION_URL: http://ms-congestion:3007
+      MS_NOTIFICACIONES_URL: http://ms-notificaciones:3008
+      MS_ANALITICA_URL: http://ms-analitica:3009
+      SIMULADORES_URL: http://simuladores:3010
+    depends_on:
+      redpanda-init:
+        condition: service_completed_successfully
+    networks:
+      - urbanflow-net
+
+  simuladores:
+    build:
+      context: .
+      dockerfile: Dockerfile.service
+      args:
+        SERVICE_NAME: simuladores
+    container_name: urbanflow-simuladores
+    ports:
+      - "3010:3010"
+    environment:
+      PORT: 3010
+      KAFKA_BROKERS: redpanda:9092
+    depends_on:
+      redpanda-init:
+        condition: service_completed_successfully
+    networks:
+      - urbanflow-net
+
+  # =========================================================================
+  # MVP 1 (60%): ms-telemetria (I2), ms-rutas (I2), ms-pagos (I3)
+  # =========================================================================
+  ms-telemetria:
+    build:
+      context: .
+      dockerfile: Dockerfile.service
+      args:
+        SERVICE_NAME: ms-telemetria
+    container_name: urbanflow-ms-telemetria
+    ports:
+      - "3001:3001"
+    environment:
+      PORT: 3001
+      KAFKA_BROKERS: redpanda:9092
+      DB_HOST: timescaledb
+      DB_PORT: 5432
+      DB_USER: ${TS_USER:-urbanflow}
+      DB_PASSWORD: ${TS_PASSWORD:-urbanflow_pass}
+      DB_NAME: urbanflow_telemetria
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+      redpanda-init:
+        condition: service_completed_successfully
+    networks:
+      - urbanflow-net
+
+  ms-rutas:
+    build:
+      context: .
+      dockerfile: Dockerfile.service
+      args:
+        SERVICE_NAME: ms-rutas
+    container_name: urbanflow-ms-rutas
+    ports:
+      - "3002:3002"
+    environment:
+      PORT: 3002
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_USER: ${NEO4J_USER:-neo4j}
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-urbanflow_neo4j}
+      MS_TELEMETRIA_URL: http://ms-telemetria:3001
+    depends_on:
+      neo4j:
+        condition: service_healthy
+    networks:
+      - urbanflow-net
+
+  ms-pagos:
+    build:
+      context: .
+      dockerfile: Dockerfile.service
+      args:
+        SERVICE_NAME: ms-pagos
+    container_name: urbanflow-ms-pagos
+    ports:
+      - "3003:3003"
+    environment:
+      PORT: 3003
+      KAFKA_BROKERS: redpanda:9092
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: ${PG_USER:-urbanflow}
+      DB_PASSWORD: ${PG_PASSWORD:-urbanflow_pass}
+      DB_NAME: urbanflow_pagos
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redpanda-init:
+        condition: service_completed_successfully
+    networks:
+      - urbanflow-net
+
+  # =========================================================================
+  # MVP 4 (100%): ms-auditoria (I3)
+  # =========================================================================
+  ms-auditoria:
+    build:
+      context: .
+      dockerfile: Dockerfile.service
+      args:
+        SERVICE_NAME: ms-auditoria
+    container_name: urbanflow-ms-auditoria
+    ports:
+      - "3004:3004"
+    environment:
+      PORT: 3004
+      KAFKA_BROKERS: redpanda:9092
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: ${PG_USER:-urbanflow}
+      DB_PASSWORD: ${PG_PASSWORD:-urbanflow_pass}
+      AUDIT_DB_USER: ${AUDIT_DB_USER:-auditor_app}
+      AUDIT_DB_PASSWORD: ${AUDIT_DB_PASSWORD:-auditor_app_pass}
+      DB_NAME: urbanflow_auditoria
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redpanda-init:
+        condition: service_completed_successfully
+    networks:
+      - urbanflow-net
+
+  # =========================================================================
+  # MVP 2 (70%): ms-semaforos (I4), ms-movilidad (I4)
+  # =========================================================================
+  ms-semaforos:
+    build:
+      context: .
+      dockerfile: Dockerfile.service
+      args:
+        SERVICE_NAME: ms-semaforos
+    container_name: urbanflow-ms-semaforos
+    ports:
+      - "3005:3005"
+    environment:
+      PORT: 3005
+      KAFKA_BROKERS: redpanda:9092
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: ${PG_USER:-urbanflow}
+      DB_PASSWORD: ${PG_PASSWORD:-urbanflow_pass}
+      DB_NAME: urbanflow_semaforos
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redpanda-init:
+        condition: service_completed_successfully
+    networks:
+      - urbanflow-net
+
+  ms-movilidad:
+    build:
+      context: .
+      dockerfile: Dockerfile.service
+      args:
+        SERVICE_NAME: ms-movilidad
+    container_name: urbanflow-ms-movilidad
+    ports:
+      - "3006:3006"
+    environment:
+      PORT: 3006
+      KAFKA_BROKERS: redpanda:9092
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: ${PG_USER:-urbanflow}
+      DB_PASSWORD: ${PG_PASSWORD:-urbanflow_pass}
+      DB_NAME: urbanflow_movilidad
+      SIMULADORES_URL: http://simuladores:3010
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redpanda-init:
+        condition: service_completed_successfully
+    networks:
+      - urbanflow-net
+
+  # =========================================================================
+  # MVP 3 (80%): ms-congestion (I5), ms-notificaciones (I4), ms-analitica (I5)
+  # =========================================================================
+  ms-congestion:
+    build:
+      context: .
+      dockerfile: Dockerfile.service
+      args:
+        SERVICE_NAME: ms-congestion
+    container_name: urbanflow-ms-congestion
+    ports:
+      - "3007:3007"
+    environment:
+      PORT: 3007
+      KAFKA_BROKERS: redpanda:9092
+      DB_HOST: timescaledb
+      DB_PORT: 5432
+      DB_USER: ${TS_USER:-urbanflow}
+      DB_PASSWORD: ${TS_PASSWORD:-urbanflow_pass}
+      DB_NAME: urbanflow_congestion
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-urbanflow}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-urbanflow_minio}
+      MINIO_BUCKET: ${MINIO_BUCKET:-urbanflow-datalake}
+      MS_TELEMETRIA_URL: http://ms-telemetria:3001
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+      redpanda-init:
+        condition: service_completed_successfully
+    networks:
+      - urbanflow-net
+
+  ms-notificaciones:
+    build:
+      context: .
+      dockerfile: Dockerfile.service
+      args:
+        SERVICE_NAME: ms-notificaciones
+    container_name: urbanflow-ms-notificaciones
+    ports:
+      - "3008:3008"
+    environment:
+      PORT: 3008
+      KAFKA_BROKERS: redpanda:9092
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: ${PG_USER:-urbanflow}
+      DB_PASSWORD: ${PG_PASSWORD:-urbanflow_pass}
+      DB_NAME: urbanflow_notificaciones
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redpanda-init:
+        condition: service_completed_successfully
+    networks:
+      - urbanflow-net
+
+  ms-analitica:
+    build:
+      context: .
+      dockerfile: Dockerfile.service
+      args:
+        SERVICE_NAME: ms-analitica
+    container_name: urbanflow-ms-analitica
+    ports:
+      - "3009:3009"
+    environment:
+      PORT: 3009
+      KAFKA_BROKERS: redpanda:9092
+      DB_HOST: timescaledb
+      DB_PORT: 5432
+      DB_USER: ${TS_USER:-urbanflow}
+      DB_PASSWORD: ${TS_PASSWORD:-urbanflow_pass}
+      DB_NAME: urbanflow_analitica
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+      redpanda-init:
+        condition: service_completed_successfully
+    networks:
+      - urbanflow-net
+
+volumes:
+  pg_data:
+  ts_data:
+  neo4j_data:
+  minio_data:
+
+networks:
+  urbanflow-net:
+    driver: bridge

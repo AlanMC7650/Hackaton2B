@@ -1,0 +1,25 @@
+{
+  "name": "@urbanflow/ms-congestion",
+  "version": "1.0.0",
+  "private": true,
+  "description": "HU-09 (I5 · MVP 3) - Prediccion de congestion a 30 min combinando historicos de MinIO y velocidad real, con re-enrutamiento < 10s",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@urbanflow/shared": "*",
+    "express": "^4.21.2",
+    "zod": "^3.24.1",
+    "pg": "^8.13.1",
+    "reflect-metadata": "^0.2.2",
+    "typeorm": "^0.3.20",
+    "@aws-sdk/client-s3": "^3.709.0"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/pg": "^8.11.10"
+  }
+}
