@@ -1,0 +1,96 @@
+@startuml Deployment_Cloud_UrbanFlow
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Deployment.puml
+
+LAYOUT_WITH_LEGEND()
+
+title Diagrama de Despliegue en la Nube (AWS / Kubernetes) - UrbanFlow
+
+Deployment_Node(client_devices, "Dispositivos Cliente", "Web / PWA / Móvil") {
+  Container(browser, "UrbanFlow SPA", "React 18 + Vite", "Aplicación web responsiva y conexión SSE en tiempo real")
+}
+
+Deployment_Node(edge_field, "Infraestructura Vial en Campo", "Red Celular 4G Privada") {
+  Deployment_Node(bus_iot, "Unidades de Transporte", "GPS / Validadores NFC") {
+    Container(gps_tracker, "Módulo Telemetría & Pago", "IoT / MQTT-HTTPS", "Envía GPS cada 3s y valida tarjetas/QR")
+  }
+  Deployment_Node(traffic_ctrl, "Controladores Semafóricos", "Hardware NTCIP") {
+    Container(ntcip_node, "Agente NTCIP", "UDP / 4G", "Recibe tramas binarias <= 256B y responde ACK < 3s")
+  }
+}
+
+Deployment_Node(aws_cloud, "Nube Pública (AWS Region: us-east-1)", "VPC UrbanFlow Production") {
+
+  Deployment_Node(edge_aws, "Capa Perimetral & CDN", "AWS CloudFront + WAF + ALB") {
+    Container(cdn_waf, "CloudFront + Application Load Balancer", "TLS 1.3 / HTTPS", "Terminación SSL, protección DDoS y balanceo de carga")
+  }
+
+  Deployment_Node(eks_cluster, "Clúster Kubernetes (Amazon EKS)", "Auto-Scaling Node Groups") {
+
+    Deployment_Node(ns_gateway, "Namespace: ingress-gateway", "Pod Replicas (HPA)") {
+      Container(api_gw, "api-gateway", "Node.js / Express (:3000)", "Autenticación JWT, RBAC y enrutamiento")
+    }
+
+    Deployment_Node(ns_core, "Namespace: urbanflow-microservices", "Pods Independientes") {
+      Container(pod_rutas, "ms-rutas (:3001)", "Node.js", "Motor de rutas multimodales")
+      Container(pod_tel, "ms-telemetria (:3002)", "Node.js", "Procesamiento GPS y retrasos")
+      Container(pod_pagos, "ms-pagos (:3003)", "Node.js", "Pagos unificados y tarifas")
+      Container(pod_sem, "ms-semaforos (:3004)", "Node.js", "Control binario NTCIP")
+      Container(pod_mov, "ms-movilidad (:3006)", "Node.js", "Scooters, reservas 10m y daños (HU-08)")
+      Container(pod_cong, "ms-congestion (:3007)", "Node.js", "Predicción a 30 min")
+      Container(pod_notif, "ms-notificaciones (:3008)", "Node.js", "Alertas SSE y privacidad diferencial")
+      Container(pod_analitica, "ms-analitica (:3005)", "Node.js", "KPIs municipales en vivo")
+      Container(pod_audit, "ms-auditoria (:3010)", "Node.js", "Trazabilidad regulatoria")
+    }
+
+    Deployment_Node(ns_streaming, "Namespace: event-streaming", "Cluster Multi-AZ") {
+      ContainerQueue(msk_kafka, "Amazon MSK (Apache Kafka)", "3 Brokers Multi-AZ", "Event Streaming de alta disponibilidad (>50k msg/s)")
+    }
+  }
+
+  Deployment_Node(data_tier, "Capa de Datos Gestionada (Private Subnets)", "Multi-AZ Backup") {
+    ContainerDb(rds_pg, "Amazon RDS for PostgreSQL", "Multi-AZ", "Bases aisladas: movilidad, pagos, semáforos, predicciones, notificaciones, auditoría")
+    ContainerDb(ts_db, "TimescaleDB Managed", "Cluster Series de Tiempo", "Histórico de telemetría GPS de flota")
+    ContainerDb(neo4j_aura, "Neo4j Aura / EC2 Cluster", "Grafo Multimodal", "Topología de transporte y ciclovías")
+    ContainerDb(s3_bucket, "Amazon S3", "Object Storage", "Data Lake de 10 años de históricos viales")
+  }
+}
+
+Deployment_Node(ext_providers, "Nube Proveedores Externos", "APIs de Terceros") {
+  Container(scooter_api, "APIs Proveedores Micromovilidad", "Lime / Bird / EcoBike", "Desbloqueo remoto de candados IoT")
+}
+
+Rel(browser, cdn_waf, "HTTPS / SSE", "TLS 1.3")
+Rel(gps_tracker, cdn_waf, "Telemetría y pagos", "HTTPS")
+Rel(cdn_waf, api_gw, "Enruta tráfico", "HTTP")
+
+Rel(api_gw, pod_rutas, "REST", "HTTP")
+Rel(api_gw, pod_tel, "REST", "HTTP")
+Rel(api_gw, pod_pagos, "REST", "HTTP")
+Rel(api_gw, pod_sem, "REST", "HTTP")
+Rel(api_gw, pod_mov, "REST", "HTTP")
+Rel(api_gw, pod_cong, "REST", "HTTP")
+Rel(api_gw, pod_notif, "REST / SSE", "HTTP")
+Rel(api_gw, pod_analitica, "REST", "HTTP")
+Rel(api_gw, pod_audit, "REST", "HTTP")
+
+Rel(pod_sem, ntcip_node, "Comandos NTCIP <= 256B", "UDP / VPN 4G")
+Rel(pod_mov, scooter_api, "Desbloqueo remoto IoT", "HTTPS / REST")
+
+Rel(pod_rutas, neo4j_aura, "Bolt", "TCP")
+Rel(pod_tel, ts_db, "SQL", "TCP")
+Rel(pod_cong, s3_bucket, "Lectura históricos", "S3 API")
+Rel(pod_mov, rds_pg, "TypeORM / SQL", "TCP")
+Rel(pod_pagos, rds_pg, "TypeORM / SQL", "TCP")
+Rel(pod_sem, rds_pg, "TypeORM / SQL", "TCP")
+Rel(pod_audit, rds_pg, "TypeORM / SQL", "TCP")
+
+Rel(pod_tel, msk_kafka, "Pub/Sub", "Kafka TLS")
+Rel(pod_rutas, msk_kafka, "Pub/Sub", "Kafka TLS")
+Rel(pod_sem, msk_kafka, "Pub/Sub", "Kafka TLS")
+Rel(pod_mov, msk_kafka, "Publica eventos", "Kafka TLS")
+Rel(pod_cong, msk_kafka, "Pub/Sub", "Kafka TLS")
+Rel(pod_notif, msk_kafka, "Consume eventos", "Kafka TLS")
+Rel(pod_analitica, msk_kafka, "Consume métricas", "Kafka TLS")
+Rel(pod_audit, msk_kafka, "Consume auditoría", "Kafka TLS")
+
+@enduml
