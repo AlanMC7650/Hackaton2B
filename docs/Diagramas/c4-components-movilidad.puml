@@ -1,0 +1,32 @@
+@startuml C4_Components_Movilidad
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Component.puml
+
+LAYOUT_WITH_LEGEND()
+
+title Nivel 3 - Diagrama de Componentes: ms-movilidad (HU-08 / Inciso V)
+
+Container(gateway, "API Gateway", "Express Proxy", "Reenvía peticiones autenticadas desde /api/movilidad")
+Container(simulador_iot, "ScooterProviderService", "Simulador Externo (:3009)", "Valida estado de candado IoT y retorna código de desbloqueo")
+ContainerDb(db_movilidad, "PostgreSQL (urbanflow_movilidad)", "Base Relacional", "Tabla vehiculos_compartidos con bloqueo de fila")
+ContainerQueue(kafka, "Apache Kafka / Redpanda", "Event Broker", "Topic: vehiculo.compartido.evento")
+
+Container_Boundary(ms_movilidad, "Microservicio ms-movilidad (:3006)") {
+  Component(router, "MovilidadRouter", "Express Router + Zod", "Define endpoints REST (/status, /vehiculos, /reservar, /desbloquear, /finalizar, /danios) y valida esquemas.")
+  Component(controller, "MovilidadController", "TypeScript Controller", "Extrae identidad del ciudadano (x-user-id) y delega operaciones al servicio.")
+  Component(service, "MovilidadService", "Domain Service", "Orquesta reglas de negocio, comunicación con proveedor externo IoT y emisión de eventos Kafka.")
+  Component(repo, "MovilidadRepository", "TypeORM Repository", "Ejecuta transacciones con bloqueo pesimista (pessimistic_write), expiración automática (10 min) y fallback resiliente.")
+  Component(entity, "VehiculoCompartido", "TypeORM Entity", "Modelo de dominio: código, tipo, proveedor, estado, batería, GPS, tarifas y reporte de daño.")
+  Component(producer, "KafkaEventProducer", "@urbanflow/shared", "Publica eventos RESERVADO, DESBLOQUEADO, FALLO_DESBLOQUEO, FINALIZADO y DANIO_REPORTADO.")
+}
+
+Rel(gateway, router, "HTTP / JSON", "REST")
+Rel(router, controller, "Invoca handler validado")
+Rel(controller, service, "Ejecuta caso de uso")
+Rel(service, repo, "Lee y actualiza estado transaccional")
+Rel(repo, entity, "Mapea entidad")
+Rel(repo, db_movilidad, "SELECT FOR UPDATE / INSERT / UPDATE", "TCP / SQL")
+Rel(service, simulador_iot, "POST /scooters/unlock", "HTTP / JSON")
+Rel(service, producer, "Emite evento de dominio")
+Rel(producer, kafka, "Publica mensaje JSON", "Kafka Protocol")
+
+@enduml
