@@ -1,4 +1,4 @@
-import { Kafka, logLevel, type Consumer, type Producer } from 'kafkajs';
+import { Kafka, logLevel, Partitioners, type Consumer, type Producer } from 'kafkajs';
 import type { KafkaEventMap } from './events';
 import type { KafkaTopic } from './topics';
 
@@ -28,7 +28,9 @@ export class KafkaEventProducer {
 
   constructor(clientId: string) {
     const kafka = createKafkaClient(clientId);
-    this.producer = kafka.producer();
+    this.producer = kafka.producer({
+      createPartitioner: Partitioners.LegacyPartitioner,
+    });
   }
 
   async connect(): Promise<void> {

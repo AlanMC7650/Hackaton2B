@@ -30,9 +30,16 @@ export function errorHandler(
   }
 
   console.error('[UrbanFlow Error]', err);
+  const devMessage =
+    process.env.NODE_ENV !== 'production' && err instanceof Error
+      ? err.message
+      : null;
+
   res.status(500).json({
     code: 'INTERNAL_SERVER_ERROR',
-    message: 'Error interno del servidor',
-    details: null,
+    message: devMessage
+      ? `Error interno del servidor: ${devMessage}`
+      : 'Error interno del servidor',
+    details: devMessage ? { rawError: devMessage } : null,
   });
 }
