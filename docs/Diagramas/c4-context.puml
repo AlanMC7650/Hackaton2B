@@ -1,0 +1,30 @@
+@startuml C4_Context_UrbanFlow
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Context.puml
+
+LAYOUT_WITH_LEGEND()
+
+title Nivel 1 - Diagrama de Contexto del Sistema UrbanFlow
+
+Person(ciudadano, "Ciudadano", "Usuario de transporte público y micromovilidad (3.2M usuarios). Planifica rutas, paga viajes y reserva scooters/bicicletas.")
+Person(conductor, "Conductor de Bus", "Opera unidades de transporte masivo (~4.500 conductores). Envía GPS y recibe alertas de desvío.")
+Person(operador, "Operador Centro de Control", "Monitorea congestión, emergencias y prioridad semafórica 24/7 (~200 operadores).")
+Person(analista, "Autoridad / Analista Municipal", "Consulta KPIs de movilidad, emisiones CO2 evitadas y trazabilidad de auditoría.")
+
+System(urbanflow, "Plataforma UrbanFlow", "Plataforma inteligente multimodal en tiempo real con event streaming, persistencia políglota y control semafórico.")
+
+System_Ext(proveedores_micro, "Proveedores Micromovilidad", "APIs IoT de operadores externos de scooters y bicicletas (Lime, Bird, EcoBike).")
+System_Ext(red_semaforos, "Red Semafórica NTCIP", "Controladores semafóricos urbanos sobre red 4G privada (payload <= 256 bytes).")
+System_Ext(pasarela_pagos, "Entidades Financieras / NFC / QR", "Procesamiento de recargas y validación de medios de pago unificados.")
+System_Ext(datalake_s3, "Data Lake Histórico (S3 / MinIO)", "Repositorio con 10 años de datos históricos de movilidad urbana.")
+
+Rel(ciudadano, urbanflow, "Planifica rutas, paga viajes, reserva y desbloquea scooters/bicis", "HTTPS / PWA")
+Rel(conductor, urbanflow, "Envía telemetría GPS y recibe re-enrutamientos", "HTTPS / SSE")
+Rel(operador, urbanflow, "Supervisa tráfico, emergencias y semáforos", "HTTPS")
+Rel(analista, urbanflow, "Consulta analítica en vivo y auditoría", "HTTPS")
+
+Rel(urbanflow, proveedores_micro, "Solicita desbloqueo remoto y consulta disponibilidad", "REST / JSON")
+Rel(urbanflow, red_semaforos, "Envía comandos de prioridad y recibe acuses", "NTCIP / UDP-4G")
+Rel(urbanflow, pasarela_pagos, "Autoriza transacciones NFC / App / QR", "REST / TLS")
+Rel(urbanflow, datalake_s3, "Lee históricos de corredores viales", "S3 API")
+
+@enduml
