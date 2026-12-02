@@ -1,0 +1,46 @@
+@startuml Sequence_Movilidad_HU08
+autonumber
+skinparam responseMessageBelowArrow true
+
+title Diagrama de Secuencia - Micromovilidad Compartida (HU-08)
+
+actor "Ciudadano\n(MovilidadPage)" as USER
+participant "API Gateway\n(:3000)" as GW
+participant "ms-movilidad\n(:3006)" as MOV
+database "PostgreSQL\n(urbanflow_movilidad)" as DB
+participant "ScooterProviderService\n(:3009)" as IOT
+queue "Apache Kafka" as KAFKA
+
+== 1. Reserva Exclusiva por 10 Minutos ==
+USER -> GW : POST /api/movilidad/vehiculos/{id}/reservar (JWT)
+GW -> MOV : Reenvía con headers x-user-id / x-user-rol
+activate MOV
+MOV -> DB : BEGIN TRANSACTION + SELECT ... FOR UPDATE (pessimistic_write)
+DB --> MOV : Estado DISPONIBLE y batería >= 15%
+MOV -> DB : UPDATE estado = RESERVADO, reserva_expira_en = now + 10m
+MOV -> KAFKA : Publica [vehiculo.compartido.evento] (accion: RESERVADO)
+MOV --> GW : 200 OK (vehiculo reservado + expiración)
+deactivate MOV
+GW --> USER : Muestra banner de reserva activa
+
+== 2. Desbloqueo Remoto IoT ==
+USER -> GW : POST /api/movilidad/vehiculos/{id}/desbloquear
+GW -> MOV : Reenvía solicitud de desbloqueo
+activate MOV
+MOV -> IOT : POST /scooters/unlock (vehiculoId, proveedor, ciudadanoId)
+activate IOT
+alt Candado IoT responde OK
+  IOT --> MOV : { ok: true, codigoProveedor: "LIME-UNLOCK-..." }
+  MOV -> DB : UPDATE estado = EN_USO, reserva_expira_en = NULL
+  MOV -> KAFKA : Publica [vehiculo.compartido.evento] (accion: DESBLOQUEADO)
+  MOV --> GW : 200 OK (PIN de desbloqueo + estado EN_USO)
+else Falla de candado externo (503 / Timeout)
+  IOT --> MOV : { ok: false, codigoProveedor: "ERR-503" }
+  MOV -> KAFKA : Publica [vehiculo.compartido.evento] (accion: FALLO_DESBLOQUEO)
+  MOV --> GW : 502 Bad Gateway
+end
+deactivate IOT
+deactivate MOV
+GW --> USER : Confirmación de inicio de viaje o alerta de fallo
+
+@enduml
