@@ -1,27 +1,34 @@
 import {
   KAFKA_TOPICS,
   KafkaEventConsumer,
-  type KafkaTopic,
+  type BusRetrasadoEvent,
+  type VehiculoPosicionEvent,
 } from '@urbanflow/shared';
+import type { CongestionService } from '../services/congestion.service';
 
-export const SUBSCRIBED_TOPICS: KafkaTopic[] = [
-  KAFKA_TOPICS.VEHICULO_POSICION,
-  KAFKA_TOPICS.BUS_RETRASADO,
-];
-
-export async function startKafkaConsumers(): Promise<KafkaEventConsumer> {
+export async function startKafkaConsumers(
+  service: CongestionService,
+): Promise<KafkaEventConsumer> {
   const consumer = new KafkaEventConsumer(
     'urbanflow-ms-congestion',
     'ms-congestion-group',
   );
 
-  await consumer.subscribe(SUBSCRIBED_TOPICS, async (_payload, meta) => {
-    // TODO (I5 · HU-09): dispatch event to CongestionService
-    if (process.env.DEBUG_KAFKA === 'true') {
-      console.log('[ms-congestion] Received event from', meta.topic);
-    }
-  });
+  await consumer.subscribe(
+    [KAFKA_TOPICS.VEHICULO_POSICION, KAFKA_TOPICS.BUS_RETRASADO],
+    async (payload, meta) => {
+      if (meta.topic === KAFKA_TOPICS.VEHICULO_POSICION) {
+        service.recordTelemetryPosition(payload as VehiculoPosicionEvent);
+        return;
+      }
+      if (meta.topic === KAFKA_TOPICS.BUS_RETRASADO) {
+        await service.handleBusDelayed(payload as BusRetrasadoEvent);
+      }
+    },
+  );
 
-  console.log('[ms-congestion] Kafka consumer subscribed to:', SUBSCRIBED_TOPICS.join(', '));
+  console.log(
+    '[ms-congestion] Kafka consumer subscribed to vehiculo.posicion, bus.retrasado',
+  );
   return consumer;
 }
