@@ -1,0 +1,69 @@
+@startuml C4_Containers_UrbanFlow
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+
+LAYOUT_WITH_LEGEND()
+
+title Nivel 2 - Diagrama de Contenedores y Persistencia Políglota (UrbanFlow)
+
+Person(usuario, "Usuarios UrbanFlow", "Ciudadanos, Conductores, Operadores y Analistas")
+
+System_Boundary(urbanflow_sys, "Plataforma UrbanFlow") {
+  Container(web_app, "Frontend Web SPA", "React, TypeScript, Vite", "Interfaz unificada por rol: rutas, mapa en vivo, pagos, scooters, semáforos y analítica.")
+  Container(gateway, "API Gateway", "Node.js, Express, JWT", "Punto único de entrada (:3000), validación JWT e inyección de contexto x-user-id / x-user-rol.")
+
+  ContainerQueue(kafka, "Event Streaming Bus", "Apache Kafka / Redpanda", "Bus de eventos en tiempo real: GPS, retrasos, semáforos, micromovilidad y auditoría.")
+
+  Container(ms_rutas, "ms-rutas", "Node.js, TypeScript (:3001)", "Cálculo de rutas multimodales óptimas y re-enrutamiento (<10s).")
+  Container(ms_telemetria, "ms-telemetria", "Node.js, TypeScript (:3002)", "Ingesta GPS en tiempo real, cálculo de ETA y detección de retrasos >5 min.")
+  Container(ms_pagos, "ms-pagos", "Node.js, TypeScript (:3003)", "Pago unificado (NFC, App, QR), tarifas y descuentos por transbordo.")
+  Container(ms_semaforos, "ms-semaforos", "Node.js, TypeScript (:3004)", "Control semafórico bidireccional con empaquetado NTCIP <= 256 bytes.")
+  Container(ms_movilidad, "ms-movilidad (HU-08)", "Node.js, TypeScript (:3006)", "Gestión de scooters y bicicletas: disponibilidad, reserva 10m, desbloqueo y daños.")
+  Container(ms_congestion, "ms-congestion", "Node.js, TypeScript (:3007)", "Predicción de congestión a 30 min cruzando streaming con históricos.")
+  Container(ms_notificaciones, "ms-notificaciones", "Node.js, TypeScript (:3008)", "Alertas SSE y anonimización por privacidad diferencial.")
+  Container(ms_analitica, "ms-analitica", "Node.js, TypeScript (:3005)", "KPIs municipales en tiempo real: flujo, puntualidad y CO2 evitado.")
+  Container(ms_auditoria, "ms-auditoria", "Node.js, TypeScript (:3010)", "Bitácora inmutable regulatoria de desvíos y cambios tarifarios.")
+  Container(simuladores, "Simuladores & Proveedores IoT", "Node.js, TypeScript (:3009)", "Simulador GPS, controladores NTCIP y ScooterProviderService.")
+
+  ContainerDb(neo4j, "Base de Grafos", "Neo4j", "Topología multimodal de paradas, estaciones y transbordos.")
+  ContainerDb(timescale, "Series de Tiempo", "TimescaleDB", "Trazas GPS históricas y métricas de telemetría.")
+  ContainerDb(postgres, "Bases Relacionales", "PostgreSQL", "Esquemas aislados por dominio: pagos, movilidad, semáforos, analítica y auditoría.")
+  ContainerDb(minio, "Data Lake Objetos", "MinIO / S3", "Históricos de 10 años por corredor vial.")
+}
+
+Rel(usuario, web_app, "Usa", "HTTPS")
+Rel(web_app, gateway, "Consume API REST y SSE", "JSON / HTTPS")
+
+Rel(gateway, ms_rutas, "Enruta /api/rutas", "HTTP")
+Rel(gateway, ms_telemetria, "Enruta /api/telemetria", "HTTP")
+Rel(gateway, ms_pagos, "Enruta /api/pagos", "HTTP")
+Rel(gateway, ms_semaforos, "Enruta /api/semaforos", "HTTP")
+Rel(gateway, ms_movilidad, "Enruta /api/movilidad", "HTTP")
+Rel(gateway, ms_congestion, "Enruta /api/congestion", "HTTP")
+Rel(gateway, ms_notificaciones, "Enruta /api/notificaciones", "HTTP")
+Rel(gateway, ms_analitica, "Enruta /api/analitica", "HTTP")
+Rel(gateway, ms_auditoria, "Enruta /api/auditoria", "HTTP")
+
+Rel(ms_rutas, neo4j, "Consulta caminos mínimos", "Bolt / Cypher")
+Rel(ms_telemetria, timescale, "Almacena posiciones GPS", "SQL")
+Rel(ms_pagos, postgres, "Persiste monederos y viajes", "TypeORM")
+Rel(ms_movilidad, postgres, "Persiste flota y reservas", "TypeORM")
+Rel(ms_semaforos, postgres, "Registra comandos NTCIP", "TypeORM")
+Rel(ms_congestion, postgres, "Guarda predicciones", "TypeORM")
+Rel(ms_congestion, minio, "Lee históricos de corredores", "S3 API")
+Rel(ms_notificaciones, postgres, "Gestiona sesiones anonimizables", "TypeORM")
+Rel(ms_analitica, postgres, "Agrega KPIs municipales", "TypeORM")
+Rel(ms_auditoria, postgres, "Almacena bitácora regulatoria", "TypeORM")
+
+Rel(simuladores, kafka, "Publica vehiculo.posicion", "Kafka")
+Rel(ms_telemetria, kafka, "Consume GPS / Publica bus.retrasado", "Kafka")
+Rel(ms_semaforos, kafka, "Consume retrasos / Publica semaforo.comando", "Kafka")
+Rel(ms_congestion, kafka, "Publica congestion.prevista", "Kafka")
+Rel(ms_rutas, kafka, "Consume congestión / Publica bus.reenrutado", "Kafka")
+Rel(ms_movilidad, kafka, "Publica vehiculo.compartido.evento", "Kafka")
+Rel(ms_movilidad, simuladores, "Solicita desbloqueo remoto IoT", "HTTP POST")
+Rel(ms_pagos, kafka, "Publica viaje.pagado / tarifa.cambiada", "Kafka")
+Rel(ms_notificaciones, kafka, "Consume desvíos y congestión", "Kafka")
+Rel(ms_analitica, kafka, "Consume métricas multimodales", "Kafka")
+Rel(ms_auditoria, kafka, "Consume eventos auditables", "Kafka")
+
+@enduml
