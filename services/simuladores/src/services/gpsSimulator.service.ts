@@ -1,165 +1,191 @@
 import crypto from 'node:crypto';
 import {
+  CORREDORES,
+  distanciaMetros,
+  getParada,
   KAFKA_TOPICS,
+  LINEAS,
+  type EmergenciaDetectadaEvent,
   type KafkaEventProducer,
+  type LineaCatalogo,
   type VehiculoPosicionEvent,
 } from '@urbanflow/shared';
 
-interface StopCoord {
-  id: string;
-  lat: number;
-  lng: number;
-}
+/**
+ * Factor de aceleracion del tiempo simulado: con 5, cada tick de 2 s reales
+ * avanza 10 s de recorrido. Asi un tramo entre paradas dura ~15-30 s en la demo.
+ */
+const FACTOR_TIEMPO = Number(process.env.SIM_FACTOR_TIEMPO ?? 5);
 
-interface SimVehicle {
+/** Cuantos segundos de retraso suma cada tick mientras un bus esta frenado a la fuerza. */
+const RETRASO_POR_TICK_FORZADO_S = 60;
+/** Cuantos segundos de retraso suma cada tick un vehiculo en un corredor en hora pico. */
+const RETRASO_POR_TICK_HORA_PICO_S = 15;
+const FACTOR_VELOCIDAD_HORA_PICO = 0.35;
+const FACTOR_VELOCIDAD_FORZADO = 0.3;
+
+export interface SimVehicle {
   vehiculoId: string;
   tipo: 'BUS' | 'METRO';
   linea: string;
   corredorId: string;
   conductorId?: string;
-  ruta: StopCoord[];
-  segmentIndex: number;
-  progress: number; // 0..1 along current segment
+  paradas: string[];
+  /** Indice de la parada de la que salio en el recorrido. */
+  tramoIndex: number;
+  /** +1 hacia el final del recorrido, -1 de regreso. */
+  sentido: 1 | -1;
+  /** Fraccion recorrida del tramo actual, de 0 a 1. */
+  progreso: number;
   lat: number;
   lng: number;
+  velocidadNominalKmh: number;
   velocidadKmh: number;
   retrasoSegundos: number;
+  /** Retraso objetivo forzado desde el endpoint de demo; null si no hay. */
+  retrasoObjetivoSegundos: number | null;
   ocupacionPorcentaje: number;
-}
-
-const STOP_COORDS: Record<string, StopCoord> = {
-  P01: { id: 'P01', lat: -16.475, lng: -68.14 },
-  P02: { id: 'P02', lat: -16.481, lng: -68.136 },
-  P03: { id: 'P03', lat: -16.489, lng: -68.135 },
-  P05: { id: 'P05', lat: -16.4957, lng: -68.1336 },
-  P06: { id: 'P06', lat: -16.501, lng: -68.13 },
-  P07: { id: 'P07', lat: -16.5045, lng: -68.122 },
-  P09: { id: 'P09', lat: -16.508, lng: -68.129 },
-  P10: { id: 'P10', lat: -16.511, lng: -68.128 },
-  P15: { id: 'P15', lat: -16.507, lng: -68.118 },
-  P16: { id: 'P16', lat: -16.52, lng: -68.113 },
-  P18: { id: 'P18', lat: -16.531, lng: -68.101 },
-  P20: { id: 'P20', lat: -16.5415, lng: -68.081 },
-};
-
-const CORRIDOR_ROUTES: Array<{
-  corredorId: string;
-  lineaBus: string;
-  lineaMetro: string;
-  stops: string[];
-}> = [
-  { corredorId: 'COR-01', lineaBus: 'B-01', lineaMetro: 'M-01', stops: ['P01', 'P02', 'P03', 'P05', 'P06', 'P05', 'P03', 'P02'] },
-  { corredorId: 'COR-02', lineaBus: 'B-02', lineaMetro: 'M-01', stops: ['P03', 'P06', 'P07', 'P15', 'P16', 'P15', 'P07', 'P06'] },
-  { corredorId: 'COR-03', lineaBus: 'B-03', lineaMetro: 'M-02', stops: ['P10', 'P16', 'P18', 'P20', 'P18', 'P16'] },
-  { corredorId: 'COR-04', lineaBus: 'B-04', lineaMetro: 'M-01', stops: ['P05', 'P06', 'P09', 'P10', 'P09', 'P06'] },
-  { corredorId: 'COR-05', lineaBus: 'B-05', lineaMetro: 'M-02', stops: ['P01', 'P03', 'P05', 'P09', 'P10', 'P16', 'P10', 'P09', 'P05', 'P03'] },
-];
-
-function haversineMeters(a: { lat: number; lng: number }, b: { lat: number; lng: number }): number {
-  const R = 6371000;
-  const dLat = ((b.lat - a.lat) * Math.PI) / 180;
-  const dLng = ((b.lng - a.lng) * Math.PI) / 180;
-  const lat1 = (a.lat * Math.PI) / 180;
-  const lat2 = (b.lat * Math.PI) / 180;
-  const h =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) ** 2;
-  return 2 * R * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
 }
 
 export class GpsSimulatorService {
   private readonly fleet: SimVehicle[] = [];
+  private readonly corredoresHoraPico = new Set<string>();
   private timer: NodeJS.Timeout | null = null;
+  private ticks = 0;
+  private ultimoTickEn: string | null = null;
+  private publicacionesFallidas = 0;
 
   constructor(private readonly producer: KafkaEventProducer) {
-    for (let i = 1; i <= 20; i += 1) {
-      const routeDef = CORRIDOR_ROUTES[(i - 1) % CORRIDOR_ROUTES.length];
-      const ruta = routeDef.stops.map((id) => STOP_COORDS[id]);
-      const segIdx = i % ruta.length;
-      const start = ruta[segIdx];
-      this.fleet.push({
-        vehiculoId: `BUS-${String(i).padStart(2, '0')}`,
-        tipo: 'BUS',
-        linea: routeDef.lineaBus,
-        corredorId: routeDef.corredorId,
-        conductorId:
-          i === 1
-            ? 'usr-conductor-01'
-            : `usr-conductor-${String(i).padStart(2, '0')}`,
-        ruta,
-        segmentIndex: segIdx,
-        progress: (i * 0.23) % 1,
-        lat: start.lat,
-        lng: start.lng,
-        velocidadKmh: 22 + (i % 10),
-        retrasoSegundos: 0,
-        ocupacionPorcentaje: 40 + ((i * 7) % 50),
-      });
+    const buses = LINEAS.filter((l) => l.tipo === 'BUS');
+    const metros = LINEAS.filter((l) => l.tipo === 'METRO');
+
+    // 20 buses repartidos en las lineas de bus (4 por linea con 5 lineas).
+    for (let i = 0; i < 20; i += 1) {
+      const linea = buses[i % buses.length];
+      const n = i + 1;
+      this.fleet.push(
+        this.crearVehiculo(linea, `BUS-${String(n).padStart(2, '0')}`, Math.floor(i / buses.length), {
+          conductorId: `usr-conductor-${String(n).padStart(2, '0')}`,
+        }),
+      );
     }
 
-    for (let i = 1; i <= 5; i += 1) {
-      const routeDef = CORRIDOR_ROUTES[(i - 1) % CORRIDOR_ROUTES.length];
-      const ruta = routeDef.stops.map((id) => STOP_COORDS[id]);
-      const segIdx = (i * 2) % ruta.length;
-      const start = ruta[segIdx];
-      this.fleet.push({
-        vehiculoId: `METRO-${String(i).padStart(2, '0')}`,
-        tipo: 'METRO',
-        linea: routeDef.lineaMetro,
-        corredorId: routeDef.corredorId,
-        ruta,
-        segmentIndex: segIdx,
-        progress: (i * 0.31) % 1,
-        lat: start.lat,
-        lng: start.lng,
-        velocidadKmh: 40 + (i % 8),
-        retrasoSegundos: 0,
-        ocupacionPorcentaje: 55 + ((i * 9) % 40),
-      });
+    // 5 trenes de metro repartidos en las lineas de metro.
+    for (let i = 0; i < 5; i += 1) {
+      const linea = metros[i % metros.length];
+      this.fleet.push(
+        this.crearVehiculo(linea, `METRO-${String(i + 1).padStart(2, '0')}`, Math.floor(i / metros.length)),
+      );
     }
+  }
+
+  private crearVehiculo(
+    linea: LineaCatalogo,
+    vehiculoId: string,
+    posicionEnLinea: number,
+    extra: { conductorId?: string } = {},
+  ): SimVehicle {
+    const tramos = linea.paradas.length - 1;
+    // Distribuye los vehiculos de una misma linea a lo largo del recorrido.
+    const tramoIndex = (posicionEnLinea * 2) % tramos;
+    const sentido: 1 | -1 = posicionEnLinea % 2 === 0 ? 1 : -1;
+    const v: SimVehicle = {
+      vehiculoId,
+      tipo: linea.tipo,
+      linea: linea.id,
+      corredorId: linea.corredorId,
+      conductorId: extra.conductorId,
+      paradas: linea.paradas,
+      tramoIndex: sentido === 1 ? tramoIndex : tramoIndex + 1,
+      sentido,
+      progreso: (posicionEnLinea * 0.37) % 1,
+      lat: 0,
+      lng: 0,
+      velocidadNominalKmh: linea.velocidadNominalKmh,
+      velocidadKmh: linea.velocidadNominalKmh,
+      retrasoSegundos: 0,
+      retrasoObjetivoSegundos: null,
+      ocupacionPorcentaje: 35 + ((vehiculoId.charCodeAt(vehiculoId.length - 1) * 7) % 55),
+    };
+    this.actualizarCoordenadas(v);
+    return v;
   }
 
   getFleet(): SimVehicle[] {
     return this.fleet;
   }
 
+  getEstado() {
+    return {
+      activo: this.timer !== null,
+      ticks: this.ticks,
+      ultimoTickEn: this.ultimoTickEn,
+      publicacionesFallidas: this.publicacionesFallidas,
+      factorTiempo: FACTOR_TIEMPO,
+      corredoresHoraPico: [...this.corredoresHoraPico],
+    };
+  }
+
+  /** Frena el vehiculo hasta que acumule `retrasoMinutos` de retraso (HU-02 CA-02). */
   forceDelay(vehiculoId: string, retrasoMinutos: number): SimVehicle | null {
     const vehicle = this.fleet.find((v) => v.vehiculoId === vehiculoId);
     if (!vehicle) return null;
-    vehicle.retrasoSegundos = retrasoMinutos * 60;
-    vehicle.velocidadKmh = Math.max(7, Math.round(vehicle.velocidadKmh * 0.4));
+    vehicle.retrasoObjetivoSegundos = Math.round(retrasoMinutos * 60);
     return vehicle;
+  }
+
+  /** Devuelve todos los vehiculos a su horario (util para repetir la demo). */
+  resetDelays(): void {
+    for (const v of this.fleet) {
+      v.retrasoSegundos = 0;
+      v.retrasoObjetivoSegundos = null;
+    }
+    this.corredoresHoraPico.clear();
+  }
+
+  setHoraPico(corredorId: string, activo: boolean): string[] {
+    if (!CORREDORES.some((c) => c.id === corredorId)) {
+      throw new Error(`Corredor ${corredorId} no existe`);
+    }
+    if (activo) this.corredoresHoraPico.add(corredorId);
+    else this.corredoresHoraPico.delete(corredorId);
+    return [...this.corredoresHoraPico];
   }
 
   async publishEmergency(input: {
     tipoEmergencia: 'AMBULANCIA' | 'BOMBEROS' | 'POLICIA';
     corredorId: string;
-    lat: number;
-    lng: number;
-  }) {
-    const event = {
+    lat?: number;
+    lng?: number;
+  }): Promise<EmergenciaDetectadaEvent> {
+    // Si no mandan coordenadas, se ubica junto a una parada de una linea del corredor.
+    let { lat, lng } = input;
+    if (lat === undefined || lng === undefined) {
+      const linea = LINEAS.find((l) => l.corredorId === input.corredorId) ?? LINEAS[0];
+      const parada = getParada(linea.paradas[Math.floor(linea.paradas.length / 2)]);
+      lat = Number(((parada?.lat ?? -16.4957) + 0.0004).toFixed(6));
+      lng = Number(((parada?.lng ?? -68.1336) - 0.0004).toFixed(6));
+    }
+
+    const event: EmergenciaDetectadaEvent = {
       eventId: crypto.randomUUID(),
       timestamp: new Date().toISOString(),
       source: 'simuladores',
       emergenciaId: `EMG-${Date.now()}`,
       tipoEmergencia: input.tipoEmergencia,
       corredorId: input.corredorId,
-      lat: input.lat,
-      lng: input.lng,
+      lat,
+      lng,
       prioridad: 1,
     };
-    await this.producer.publish(
-      KAFKA_TOPICS.EMERGENCIA_DETECTADA,
-      event.corredorId,
-      event,
-    );
+    await this.producer.publish(KAFKA_TOPICS.EMERGENCIA_DETECTADA, event.emergenciaId, event);
     return event;
   }
 
   start(intervalMs = 2000): void {
     if (this.timer) return;
     this.timer = setInterval(() => {
-      void this.tick();
+      void this.tick(intervalMs);
     }, intervalMs);
   }
 
@@ -170,29 +196,89 @@ export class GpsSimulatorService {
     }
   }
 
-  private async tick(): Promise<void> {
-    const now = new Date().toISOString();
-    for (const v of this.fleet) {
-      const from = v.ruta[v.segmentIndex];
-      const nextIdx = (v.segmentIndex + 1) % v.ruta.length;
-      const to = v.ruta[nextIdx];
+  private avanzar(v: SimVehicle, segundosSimulados: number): void {
+    const horaPico = this.corredoresHoraPico.has(v.corredorId);
+    const forzado =
+      v.retrasoObjetivoSegundos !== null && v.retrasoSegundos < v.retrasoObjetivoSegundos;
 
-      const step = v.tipo === 'METRO' ? 0.14 : v.retrasoSegundos > 300 ? 0.04 : 0.09;
-      v.progress += step;
-      if (v.progress >= 1) {
-        v.progress = v.progress - 1;
-        v.segmentIndex = nextIdx;
-      }
+    // Velocidad: nominal con algo de ruido, reducida si hay hora pico o retraso forzado.
+    let factor = 0.9 + Math.random() * 0.2;
+    if (horaPico) factor *= FACTOR_VELOCIDAD_HORA_PICO;
+    if (forzado) factor *= FACTOR_VELOCIDAD_FORZADO;
+    v.velocidadKmh = Math.max(3, Math.round(v.velocidadNominalKmh * factor * 10) / 10);
 
-      const curFrom = v.ruta[v.segmentIndex];
-      const curTo = v.ruta[(v.segmentIndex + 1) % v.ruta.length];
-      v.lat = curFrom.lat + (curTo.lat - curFrom.lat) * v.progress;
-      v.lng = curFrom.lng + (curTo.lng - curFrom.lng) * v.progress;
-
-      const remainingMeters = Math.max(
-        40,
-        Math.round(haversineMeters({ lat: v.lat, lng: v.lng }, curTo)),
+    // Retraso respecto al horario.
+    if (forzado) {
+      v.retrasoSegundos = Math.min(
+        v.retrasoObjetivoSegundos as number,
+        v.retrasoSegundos + RETRASO_POR_TICK_FORZADO_S,
       );
+      if (v.retrasoSegundos >= (v.retrasoObjetivoSegundos as number)) {
+        v.retrasoObjetivoSegundos = null;
+      }
+    } else if (horaPico) {
+      v.retrasoSegundos += RETRASO_POR_TICK_HORA_PICO_S;
+    } else if (v.retrasoSegundos > 0 && v.retrasoObjetivoSegundos === null && Math.random() < 0.1) {
+      // Recupera algo de tiempo de vez en cuando, sin bajar de golpe.
+      v.retrasoSegundos = Math.max(0, v.retrasoSegundos - 5);
+    }
+
+    // Movimiento sobre el tramo actual.
+    let metros = (v.velocidadKmh * 1000 * segundosSimulados) / 3600;
+    while (metros > 0) {
+      const { desde, hasta } = this.paradasDelTramo(v);
+      const largo = Math.max(1, distanciaMetros(desde.lat, desde.lng, hasta.lat, hasta.lng));
+      const restante = (1 - v.progreso) * largo;
+      if (metros < restante) {
+        v.progreso += metros / largo;
+        metros = 0;
+      } else {
+        metros -= restante;
+        this.pasarAlSiguienteTramo(v);
+        // Cambia levemente la ocupacion al pasar por una parada.
+        v.ocupacionPorcentaje = Math.min(
+          100,
+          Math.max(5, v.ocupacionPorcentaje + Math.round((Math.random() - 0.5) * 20)),
+        );
+      }
+    }
+    this.actualizarCoordenadas(v);
+  }
+
+  private paradasDelTramo(v: SimVehicle) {
+    const desde = getParada(v.paradas[v.tramoIndex]);
+    const hasta = getParada(v.paradas[v.tramoIndex + v.sentido]);
+    if (!desde || !hasta) {
+      throw new Error(`Recorrido invalido para ${v.vehiculoId}`);
+    }
+    return { desde, hasta };
+  }
+
+  private pasarAlSiguienteTramo(v: SimVehicle): void {
+    v.tramoIndex += v.sentido;
+    v.progreso = 0;
+    const siguiente = v.tramoIndex + v.sentido;
+    if (siguiente < 0 || siguiente >= v.paradas.length) {
+      // Llego a la terminal: da la vuelta.
+      v.sentido = v.sentido === 1 ? -1 : 1;
+    }
+  }
+
+  private actualizarCoordenadas(v: SimVehicle): void {
+    const { desde, hasta } = this.paradasDelTramo(v);
+    v.lat = desde.lat + (hasta.lat - desde.lat) * v.progreso;
+    v.lng = desde.lng + (hasta.lng - desde.lng) * v.progreso;
+  }
+
+  private async tick(intervalMs: number): Promise<void> {
+    const now = new Date().toISOString();
+    const segundosSimulados = (intervalMs / 1000) * FACTOR_TIEMPO;
+    this.ticks += 1;
+    this.ultimoTickEn = now;
+
+    const envios = this.fleet.map(async (v) => {
+      this.avanzar(v, segundosSimulados);
+      const { hasta } = this.paradasDelTramo(v);
 
       const event: VehiculoPosicionEvent = {
         eventId: crypto.randomUUID(),
@@ -205,27 +291,23 @@ export class GpsSimulatorService {
         conductorId: v.conductorId,
         lat: Number(v.lat.toFixed(6)),
         lng: Number(v.lng.toFixed(6)),
-        velocidadKmh: Number(
-          Math.max(5, v.velocidadKmh + (Math.random() - 0.5) * 2).toFixed(1),
-        ),
-        proximaParadaId: curTo.id,
-        distanciaProximaParadaM: remainingMeters,
+        velocidadKmh: v.velocidadKmh,
+        proximaParadaId: hasta.id,
+        distanciaProximaParadaM: Math.round(distanciaMetros(v.lat, v.lng, hasta.lat, hasta.lng)),
         retrasoSegundos: v.retrasoSegundos,
         ocupacionPorcentaje: v.ocupacionPorcentaje,
       };
 
-      void from;
-      void to;
-
       try {
-        await this.producer.publish(
-          KAFKA_TOPICS.VEHICULO_POSICION,
-          v.vehiculoId,
-          event,
-        );
+        await this.producer.publish(KAFKA_TOPICS.VEHICULO_POSICION, v.vehiculoId, event);
       } catch (err) {
-        console.error(`[GpsSimulator] Failed publishing for ${v.vehiculoId}:`, err);
+        this.publicacionesFallidas += 1;
+        if (this.publicacionesFallidas % 50 === 1) {
+          console.error(`[GpsSimulator] Fallo publicando ${v.vehiculoId}:`, (err as Error).message);
+        }
       }
-    }
+    });
+
+    await Promise.all(envios);
   }
 }
