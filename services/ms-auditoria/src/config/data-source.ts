@@ -5,9 +5,10 @@ import { Auditoria1764612000000 } from '../migrations/1764612000000-Auditoria';
 const base = {
   type: 'postgres' as const,
   host: process.env.DB_HOST ?? 'localhost',
-  port: Number(process.env.DB_PORT ?? 5432),
+  port: Number(process.env.DB_PORT ?? 5434),
   database: process.env.DB_NAME ?? 'urbanflow_auditoria',
   synchronize: false,
+  logging: process.env.NODE_ENV === 'development',
 };
 
 const runtimeUser = process.env.AUDIT_DB_USER ?? 'auditor_app';

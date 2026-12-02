@@ -5,7 +5,7 @@ import { VehiculoCompartido } from '../entities/VehiculoCompartido.entity';
 export const AppDataSource = new DataSource({
   type: 'postgres',
   host: process.env.DB_HOST ?? 'localhost',
-  port: Number(process.env.DB_PORT ?? 5432),
+  port: Number(process.env.DB_PORT ?? 5434),
   username: process.env.DB_USER ?? 'urbanflow',
   password: process.env.DB_PASSWORD ?? 'urbanflow_pass',
   database: process.env.DB_NAME ?? 'urbanflow_movilidad',
