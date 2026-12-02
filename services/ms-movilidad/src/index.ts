@@ -9,7 +9,13 @@ import { MovilidadService } from './services/movilidad.service';
 
 const app = express();
 const PORT = Number(process.env.PORT ?? 3006);
-
+app.use((_req, res, next) => {
+  res.header('Access-Control-Allow-Origin', '*');
+  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  if (_req.method === 'OPTIONS') { res.sendStatus(204); return; }
+  next();
+});
 app.use(express.json());
 app.use(extractAuthContext);
 
@@ -37,8 +43,9 @@ async function bootstrap(): Promise<void> {
 
   try {
     await initDataSource();
+    await repository.ensureSeeded();
   } catch (error) {
-    console.error('[ms-movilidad] DB init warning:', error);
+    console.error('[ms-movilidad] DB init warning (usando fallback en memoria):', error);
   }
 }
 
