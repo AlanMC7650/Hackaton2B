@@ -3,6 +3,7 @@ import {
   KafkaEventConsumer,
   type KafkaTopic,
 } from '@urbanflow/shared';
+import type { AnaliticaService } from '../services/analitica.service';
 
 export const SUBSCRIBED_TOPICS: KafkaTopic[] = [
   KAFKA_TOPICS.VEHICULO_POSICION,
@@ -13,19 +14,21 @@ export const SUBSCRIBED_TOPICS: KafkaTopic[] = [
   KAFKA_TOPICS.VEHICULO_COMPARTIDO_EVENTO,
 ];
 
-export async function startKafkaConsumers(): Promise<KafkaEventConsumer> {
+export async function startKafkaConsumers(
+  service: AnaliticaService,
+): Promise<KafkaEventConsumer> {
   const consumer = new KafkaEventConsumer(
     'urbanflow-ms-analitica',
     'ms-analitica-group',
   );
 
-  await consumer.subscribe(SUBSCRIBED_TOPICS, async (_payload, meta) => {
-    // TODO (I5 · HU-11): dispatch event to AnaliticaService
-    if (process.env.DEBUG_KAFKA === 'true') {
-      console.log('[ms-analitica] Received event from', meta.topic);
-    }
+  await consumer.subscribe(SUBSCRIBED_TOPICS, async (payload, meta) => {
+    await service.ingestEvent(meta.topic, payload);
   });
 
-  console.log('[ms-analitica] Kafka consumer subscribed to:', SUBSCRIBED_TOPICS.join(', '));
+  console.log(
+    '[ms-analitica] Kafka consumer subscribed to:',
+    SUBSCRIBED_TOPICS.join(', '),
+  );
   return consumer;
 }
