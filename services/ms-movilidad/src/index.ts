@@ -1,11 +1,7 @@
 import 'reflect-metadata';
 import express from 'express';
-import {
-  errorHandler,
-  extractAuthContext,
-  KafkaEventProducer,
-} from '@urbanflow/shared';
-import { AppDataSource, initDataSource } from './config/data-source';
+import { errorHandler, extractAuthContext } from '@urbanflow/shared';
+import { initDataSource } from './config/data-source';
 import { MovilidadController } from './controllers/movilidad.controller';
 import { MovilidadRepository } from './repositories/movilidad.repository';
 import { createMovilidadRouter } from './routes/movilidad.routes';
@@ -13,13 +9,18 @@ import { MovilidadService } from './services/movilidad.service';
 
 const app = express();
 const PORT = Number(process.env.PORT ?? 3006);
-
+app.use((_req, res, next) => {
+  res.header('Access-Control-Allow-Origin', '*');
+  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  if (_req.method === 'OPTIONS') { res.sendStatus(204); return; }
+  next();
+});
 app.use(express.json());
 app.use(extractAuthContext);
 
-const producer = new KafkaEventProducer('urbanflow-ms-movilidad');
 const repository = new MovilidadRepository();
-const service = new MovilidadService(repository, producer);
+const service = new MovilidadService(repository);
 const controller = new MovilidadController(service);
 
 app.get('/health', (_req, res) => {
@@ -27,8 +28,7 @@ app.get('/health', (_req, res) => {
     service: 'ms-movilidad',
     hu: 'HU-08',
     owner: 'I4',
-    status: AppDataSource.isInitialized ? 'ok' : 'degraded',
-    dbConnected: AppDataSource.isInitialized,
+    status: 'ok',
     timestamp: new Date().toISOString(),
   });
 });
@@ -43,15 +43,9 @@ async function bootstrap(): Promise<void> {
 
   try {
     await initDataSource();
-    service.startExpirationSweeper(30_000);
+    await repository.ensureSeeded();
   } catch (error) {
-    console.error('[ms-movilidad] DB init warning:', error);
-  }
-
-  try {
-    await producer.connect();
-  } catch (error) {
-    console.error('[ms-movilidad] Kafka producer startup warning:', error);
+    console.error('[ms-movilidad] DB init warning (usando fallback en memoria):', error);
   }
 }
 

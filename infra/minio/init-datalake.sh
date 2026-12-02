@@ -1,10 +1,23 @@
 #!/bin/sh
 set -e
 
-mc alias set urbanflow http://minio:9000 "${MINIO_ACCESS_KEY:-urbanflow}" "${MINIO_SECRET_KEY:-urbanflow_minio}"
-mc mb --ignore-existing urbanflow/urbanflow-datalake
-mc cp /seed/historico_corredores.csv urbanflow/urbanflow-datalake/raw/corredores/year=2026/historico_corredores.csv
-mc cp /seed/historico_corredores.csv urbanflow/urbanflow-datalake/curated/corredores/historico_corredores.csv
+ENDPOINT="http://minio:9000"
+BUCKET="urbanflow-datalake"
 
-echo "MinIO Data Lake initialized with bucket urbanflow-datalake."
-mc ls --recursive urbanflow/urbanflow-datalake
+echo "Waiting for MinIO S3 endpoint at ${ENDPOINT}..."
+ATTEMPTS=0
+until aws --endpoint-url "${ENDPOINT}" s3 ls >/dev/null 2>&1; do
+  ATTEMPTS=$((ATTEMPTS + 1))
+  if [ "${ATTEMPTS}" -ge 30 ]; then
+    echo "MinIO did not become ready in time"
+    exit 1
+  fi
+  sleep 2
+done
+
+aws --endpoint-url "${ENDPOINT}" s3 mb "s3://${BUCKET}" || true
+aws --endpoint-url "${ENDPOINT}" s3 cp /seed/historico_corredores.csv "s3://${BUCKET}/raw/corredores/year=2026/historico_corredores.csv"
+aws --endpoint-url "${ENDPOINT}" s3 cp /seed/historico_corredores.csv "s3://${BUCKET}/curated/corredores/historico_corredores.csv"
+
+echo "MinIO Data Lake initialized with bucket ${BUCKET}:"
+aws --endpoint-url "${ENDPOINT}" s3 ls "s3://${BUCKET}" --recursive

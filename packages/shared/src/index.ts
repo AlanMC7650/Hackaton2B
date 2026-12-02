@@ -9,3 +9,4 @@ export * from './kafka/events';
 export * from './kafka/client';
 export * from './utils/ntcip';
 export * from './utils/privacy';
+export * from './catalogo/catalogo';

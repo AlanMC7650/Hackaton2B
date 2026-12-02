@@ -32,21 +32,17 @@ app.use('/', createAuditoriaRouter(controller));
 app.use(errorHandler);
 
 async function bootstrap(): Promise<void> {
+  await initDataSource();
   app.listen(PORT, () => {
     console.log('[ms-auditoria] Listening on port ' + PORT);
   });
-
-  try {
-    await initDataSource();
-  } catch (error) {
-    console.error('[ms-auditoria] DB init warning:', error);
-  }
-
-  try {
-    await startKafkaConsumers();
-  } catch (error) {
-    console.error('[ms-auditoria] Kafka consumer warning:', error);
-  }
+  void startKafkaConsumers(service).catch((error) => {
+    console.error('[ms-auditoria] Error al iniciar el consumidor:', error);
+    process.exit(1);
+  });
 }
 
-void bootstrap();
+void bootstrap().catch((error) => {
+  console.error('[ms-auditoria] Error de inicialización:', error);
+  process.exit(1);
+});

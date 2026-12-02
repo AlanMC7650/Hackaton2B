@@ -1,14 +1,19 @@
 import type { NextFunction, Request, Response } from 'express';
-import type {
-  EstadoVehiculoCompartido,
-  TipoVehiculoCompartido,
-} from '../entities/VehiculoCompartido.entity';
 import type { MovilidadService } from '../services/movilidad.service';
 
 export class MovilidadController {
   constructor(private readonly service: MovilidadService) {}
 
-  getOverview = async (_req: Request, res: Response, next: NextFunction): Promise<void> => {
+  private resolveUserId(req: Request, bodyUserId?: string): string {
+    const authUser = (req as Request & { auth?: { userId?: string } }).auth?.userId;
+    return bodyUserId ?? authUser ?? 'ciudadano-demo-01';
+  }
+
+  getOverview = async (
+    _req: Request,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
     try {
       const data = await this.service.getOverview();
       res.json(data);
@@ -17,112 +22,102 @@ export class MovilidadController {
     }
   };
 
-  listVehiculos = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    try {
-      const data = await this.service.listVehiculos({
-        tipo: req.query.tipo as TipoVehiculoCompartido | undefined,
-        estado: req.query.estado as EstadoVehiculoCompartido | undefined,
-        zona: req.query.zona as string | undefined,
-        soloDisponibles: req.query.soloDisponibles as unknown as boolean | undefined,
-      });
-      res.json(data);
-    } catch (error) {
-      next(error);
-    }
-  };
-
-  listReservas = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    try {
-      const data = await this.service.listReservas(
-        req.user!.userId,
-        req.user!.rol === 'OPERADOR',
-      );
-      res.json(data);
-    } catch (error) {
-      next(error);
-    }
-  };
-
-  listReportesDanio = async (
-    _req: Request,
+  listarVehiculos = async (
+    req: Request,
     res: Response,
     next: NextFunction,
   ): Promise<void> => {
     try {
-      const data = await this.service.listReportesDanio();
-      res.json(data);
-    } catch (error) {
-      next(error);
-    }
-  };
-
-  createReserva = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    try {
-      const data = await this.service.createReserva(req.body.vehiculoId, req.user!.userId);
-      res.status(201).json(data);
-    } catch (error) {
-      next(error);
-    }
-  };
-
-  unlockReserva = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    try {
-      const data = await this.service.unlockReserva(
-        req.params.id,
-        req.user!.userId,
-        req.user!.rol === 'OPERADOR',
-        req.body?.forzarFalla,
-      );
-      res.json(data);
-    } catch (error) {
-      next(error);
-    }
-  };
-
-  finishReserva = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    try {
-      const data = await this.service.finishReserva(
-        req.params.id,
-        req.user!.userId,
-        req.user!.rol === 'OPERADOR',
-      );
-      res.json(data);
-    } catch (error) {
-      next(error);
-    }
-  };
-
-  cancelReserva = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    try {
-      const data = await this.service.cancelReserva(
-        req.params.id,
-        req.user!.userId,
-        req.user!.rol === 'OPERADOR',
-      );
-      res.json(data);
-    } catch (error) {
-      next(error);
-    }
-  };
-
-  reportDamage = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    try {
-      const data = await this.service.reportDamage({
-        vehiculoId: req.params.id,
-        ciudadanoId: req.user!.userId,
-        tipoDanio: req.body.tipoDanio,
-        severidad: req.body.severidad,
-        descripcion: req.body.descripcion,
+      const data = await this.service.listarVehiculos({
+        tipo: req.query.tipo as 'SCOOTER' | 'BICICLETA' | undefined,
+        estado: req.query.estado as 'DISPONIBLE' | 'RESERVADO' | 'EN_USO' | 'DANADO' | undefined,
+        zona: req.query.zona as string | undefined,
+        limit: req.query.limit ? Number(req.query.limit) : undefined,
       });
-      res.status(201).json(data);
+      res.json(data);
     } catch (error) {
       next(error);
     }
   };
 
-  restoreVehicle = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  reservar = async (
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
     try {
-      const data = await this.service.restoreVehicle(req.params.id, req.user!.userId);
+      const ciudadanoId = this.resolveUserId(req, req.body?.ciudadanoId);
+      const minutosReserva = Number(req.body?.minutosReserva ?? 10);
+      const data = await this.service.reservarVehiculo(req.params.id, ciudadanoId, minutosReserva);
+      res.json(data);
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  desbloquear = async (
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const ciudadanoId = this.resolveUserId(req, req.body?.ciudadanoId);
+      const forzarFalla = Boolean(req.body?.forzarFalla);
+      const data = await this.service.desbloquearVehiculo(
+        req.params.id,
+        ciudadanoId,
+        forzarFalla,
+      );
+      res.json(data);
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  finalizar = async (
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const ciudadanoId = this.resolveUserId(req, req.body?.ciudadanoId);
+      const data = await this.service.finalizarViaje(
+        req.params.id,
+        ciudadanoId,
+        req.body?.zonaDestino,
+      );
+      res.json(data);
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  reportarDanio = async (
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const ciudadanoId = this.resolveUserId(req, req.body?.ciudadanoId);
+      const data = await this.service.reportarDanio(
+        req.params.id,
+        ciudadanoId,
+        req.body?.categoria ?? 'OTRO',
+        req.body?.descripcion,
+      );
+      res.json(data);
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  reparar = async (
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const data = await this.service.repararVehiculo(req.params.id);
       res.json(data);
     } catch (error) {
       next(error);

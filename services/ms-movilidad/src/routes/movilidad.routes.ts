@@ -1,79 +1,44 @@
 import { Router } from 'express';
-import { requireRoles, validate } from '@urbanflow/shared';
+import { validate } from '@urbanflow/shared';
 import type { MovilidadController } from '../controllers/movilidad.controller';
 import {
-  crearReservaBodySchema,
-  desbloquearReservaBodySchema,
-  reporteDanioBodySchema,
-  reservaParamsSchema,
-  vehiculoParamsSchema,
-  vehiculosQuerySchema,
+  desbloquearVehiculoSchema,
+  finalizarViajeSchema,
+  movilidadQuerySchema,
+  reportarDanioSchema,
+  reservarVehiculoSchema,
+  vehiculoIdParamSchema,
 } from '../schemas/movilidad.schema';
 
 export function createMovilidadRouter(controller: MovilidadController): Router {
   const router = Router();
 
   router.get('/status', controller.getOverview);
-
-  router.get(
-    '/vehiculos',
-    requireRoles('CIUDADANO', 'OPERADOR'),
-    validate({ query: vehiculosQuerySchema }),
-    controller.listVehiculos,
-  );
-
-  router.get(
-    '/reservas',
-    requireRoles('CIUDADANO', 'OPERADOR'),
-    controller.listReservas,
-  );
-
+  router.get('/vehiculos', validate({ query: movilidadQuerySchema }), controller.listarVehiculos);
   router.post(
-    '/reservas',
-    requireRoles('CIUDADANO', 'OPERADOR'),
-    validate({ body: crearReservaBodySchema }),
-    controller.createReserva,
+    '/vehiculos/:id/reservar',
+    validate({ params: vehiculoIdParamSchema, body: reservarVehiculoSchema }),
+    controller.reservar,
   );
-
   router.post(
-    '/reservas/:id/desbloquear',
-    requireRoles('CIUDADANO', 'OPERADOR'),
-    validate({ params: reservaParamsSchema, body: desbloquearReservaBodySchema }),
-    controller.unlockReserva,
+    '/vehiculos/:id/desbloquear',
+    validate({ params: vehiculoIdParamSchema, body: desbloquearVehiculoSchema }),
+    controller.desbloquear,
   );
-
   router.post(
-    '/reservas/:id/finalizar',
-    requireRoles('CIUDADANO', 'OPERADOR'),
-    validate({ params: reservaParamsSchema }),
-    controller.finishReserva,
+    '/vehiculos/:id/finalizar',
+    validate({ params: vehiculoIdParamSchema, body: finalizarViajeSchema }),
+    controller.finalizar,
   );
-
   router.post(
-    '/reservas/:id/cancelar',
-    requireRoles('CIUDADANO', 'OPERADOR'),
-    validate({ params: reservaParamsSchema }),
-    controller.cancelReserva,
+    '/vehiculos/:id/danios',
+    validate({ params: vehiculoIdParamSchema, body: reportarDanioSchema }),
+    controller.reportarDanio,
   );
-
-  router.get(
-    '/reportes-danio',
-    requireRoles('CIUDADANO', 'OPERADOR'),
-    controller.listReportesDanio,
-  );
-
-  router.post(
-    '/vehiculos/:id/reportes-danio',
-    requireRoles('CIUDADANO', 'OPERADOR'),
-    validate({ params: vehiculoParamsSchema, body: reporteDanioBodySchema }),
-    controller.reportDamage,
-  );
-
   router.post(
     '/vehiculos/:id/reparar',
-    requireRoles('OPERADOR'),
-    validate({ params: vehiculoParamsSchema }),
-    controller.restoreVehicle,
+    validate({ params: vehiculoIdParamSchema }),
+    controller.reparar,
   );
 
   return router;

@@ -1,5 +1,15 @@
 import { z } from 'zod';
 
-export const rutasQuerySchema = z.object({
-  limit: z.coerce.number().int().min(1).max(200).optional(),
+export const paradasQuerySchema = z.object({
+  zona: z.string().min(2).max(40).optional(),
 });
+
+export const planificarRutaSchema = z
+  .object({
+    origen: z.string().min(2).max(32),
+    destino: z.string().min(2).max(32),
+  })
+  .refine((data) => data.origen !== data.destino, {
+    message: 'El origen y el destino deben ser paradas distintas',
+    path: ['destino'],
+  });

@@ -1,12 +1,13 @@
 import { Router } from 'express';
-import { validate } from '@urbanflow/shared';
+import { requireRoles } from '@urbanflow/shared';
 import type { AuditoriaController } from '../controllers/auditoria.controller';
-import { auditoriaQuerySchema } from '../schemas/auditoria.schema';
 
 export function createAuditoriaRouter(controller: AuditoriaController): Router {
   const router = Router();
-
-  router.get('/status', validate({ query: auditoriaQuerySchema }), controller.getOverview);
-
+  const auditor = requireRoles('AUDITOR');
+  router.get('/status', controller.getOverview);
+  router.get('/registros', auditor, controller.buscar);
+  router.get('/integridad', auditor, controller.verificar);
+  router.get('/exportar', auditor, controller.exportar);
   return router;
 }

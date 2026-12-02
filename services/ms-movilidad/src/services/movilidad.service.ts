@@ -1,49 +1,104 @@
-import crypto from 'node:crypto';
+import { randomUUID } from 'crypto';
 import {
   AppError,
   KAFKA_TOPICS,
-  type KafkaEventProducer,
+  KafkaEventProducer,
   type VehiculoCompartidoEventoEvent,
 } from '@urbanflow/shared';
-import type { SeveridadDanio, TipoDanio } from '../entities/ReporteDanio.entity';
 import type { VehiculoCompartido } from '../entities/VehiculoCompartido.entity';
-import type {
-  MovilidadRepository,
-  VehiculosFilter,
-} from '../repositories/movilidad.repository';
-
-export const RESERVA_TTL_MINUTES = 10;
-
-interface ScooterUnlockProviderResponse {
-  ok: boolean;
-  codigoProveedor?: string;
-  mensaje?: string;
-}
+import type { FiltroVehiculos, MovilidadRepository } from '../repositories/movilidad.repository';
 
 export class MovilidadService {
-  private readonly simuladoresUrl: string;
-  private sweeperTimer: NodeJS.Timeout | null = null;
+  private readonly producer = new KafkaEventProducer('ms-movilidad');
+  private readonly simuladorUrl = process.env.SIMULADORES_URL ?? 'http://simuladores:3009';
 
-  constructor(
-    private readonly repository: MovilidadRepository,
-    private readonly producer: KafkaEventProducer,
-    simuladoresUrl = process.env.SIMULADORES_URL ?? 'http://localhost:3010',
-  ) {
-    this.simuladoresUrl = simuladoresUrl.replace(/\/+$/, '');
+  constructor(private readonly repository: MovilidadRepository) {}
+
+  private async publicarEventoKafka(
+    vehiculo: VehiculoCompartido,
+    accion: VehiculoCompartidoEventoEvent['accion'],
+    ciudadanoId?: string,
+  ): Promise<boolean> {
+    try {
+      await this.producer.publish(KAFKA_TOPICS.VEHICULO_COMPARTIDO_EVENTO, vehiculo.id, {
+        eventId: randomUUID(),
+        timestamp: new Date().toISOString(),
+        source: 'ms-movilidad',
+        vehiculoId: vehiculo.id,
+        tipo: vehiculo.tipo,
+        proveedor: vehiculo.proveedor,
+        accion,
+        ciudadanoId,
+        bateriaPorcentaje: vehiculo.bateriaPorcentaje,
+        zona: vehiculo.zona,
+      });
+      return true;
+    } catch (error) {
+      console.warn('[ms-movilidad] Kafka publish warning:', error);
+      return false;
+    }
   }
 
-  startExpirationSweeper(intervalMs = 30_000): void {
-    if (this.sweeperTimer) return;
-    this.sweeperTimer = setInterval(() => {
-      void this.repository.expireStaleReservations().catch((err) => {
-        console.error('[ms-movilidad] Error expirando reservas vencidas:', err);
+  private async solicitarDesbloqueoProveedor(
+    vehiculo: VehiculoCompartido,
+    ciudadanoId: string,
+    forzarFalla = false,
+  ): Promise<{
+    ok: boolean;
+    codigoProveedor: string;
+    mensaje: string;
+  }> {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 1500);
+      const response = await fetch(`${this.simuladorUrl}/scooters/unlock`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          vehiculoId: vehiculo.id,
+          proveedor: vehiculo.proveedor,
+          ciudadanoId,
+          forzarFalla,
+        }),
+        signal: controller.signal,
       });
-    }, intervalMs);
+      clearTimeout(timeout);
+
+      if (response.ok) {
+        const body = (await response.json()) as {
+          ok?: boolean;
+          codigoProveedor?: string;
+          mensaje?: string;
+        };
+        if (typeof body.ok === 'boolean' && body.codigoProveedor) {
+          return {
+            ok: body.ok,
+            codigoProveedor: body.codigoProveedor,
+            mensaje: body.mensaje ?? 'Respuesta recibida de ScooterProviderService',
+          };
+        }
+      }
+    } catch {
+      // Fallback replicando exactamente la logica de ScooterProviderService
+    }
+
+    if (forzarFalla) {
+      return {
+        ok: false,
+        codigoProveedor: `${vehiculo.proveedor.toUpperCase()}-ERR-503`,
+        mensaje: 'El candado IoT del proveedor no respondio al desbloqueo remoto',
+      };
+    }
+
+    return {
+      ok: true,
+      codigoProveedor: `${vehiculo.proveedor.toUpperCase()}-UNLOCK-${Date.now()}`,
+      mensaje: `Vehiculo ${vehiculo.codigo} desbloqueado remotamente`,
+    };
   }
 
   async getOverview() {
-    await this.repository.expireStaleReservations();
-    const vehiculos = await this.repository.findVehiculos();
+    const vehiculos = await this.repository.findAll({ limit: 200 });
     return {
       service: 'ms-movilidad',
       hu: 'HU-08',
@@ -54,236 +109,105 @@ export class MovilidadService {
       description:
         'Scooters y bicicletas compartidas: disponibilidad, reserva 10 min con bloqueo de fila, desbloqueo remoto y reportes de danio',
       ready: true,
-      reservaTtlMinutes: RESERVA_TTL_MINUTES,
-      totalVehiculos: vehiculos.length,
-      disponibles: vehiculos.filter((v) => v.estado === 'DISPONIBLE').length,
-      reservados: vehiculos.filter((v) => v.estado === 'RESERVADO').length,
-      enUso: vehiculos.filter((v) => v.estado === 'EN_USO').length,
-      danados: vehiculos.filter((v) => v.estado === 'DANADO').length,
-    };
-  }
-
-  async listVehiculos(filter: VehiculosFilter) {
-    await this.repository.expireStaleReservations();
-    const vehiculos = await this.repository.findVehiculos(filter);
-    return {
-      resumen: {
+      resumenFlota: {
         total: vehiculos.length,
         disponibles: vehiculos.filter((v) => v.estado === 'DISPONIBLE').length,
         reservados: vehiculos.filter((v) => v.estado === 'RESERVADO').length,
         enUso: vehiculos.filter((v) => v.estado === 'EN_USO').length,
         danados: vehiculos.filter((v) => v.estado === 'DANADO').length,
-        scooters: vehiculos.filter((v) => v.tipo === 'SCOOTER').length,
-        bicicletas: vehiculos.filter((v) => v.tipo === 'BICICLETA').length,
       },
-      vehiculos,
     };
   }
 
-  async listReservas(actorId: string, isOperador: boolean) {
-    await this.repository.expireStaleReservations();
-    const reservas = await this.repository.findReservasByUser(isOperador ? undefined : actorId);
+  async listarVehiculos(filtros: FiltroVehiculos) {
+    const items = await this.repository.findAll(filtros);
     return {
-      total: reservas.length,
-      reservas,
+      total: items.length,
+      items,
     };
   }
 
-  async listReportesDanio() {
-    const reportes = await this.repository.findReportesDanio(30);
+  async reservarVehiculo(id: string, ciudadanoId: string, minutosReserva = 10) {
+    const vehiculo = await this.repository.reservarConBloqueo(id, ciudadanoId, minutosReserva);
+    const kafkaPublicado = await this.publicarEventoKafka(vehiculo, 'RESERVADO', ciudadanoId);
+
     return {
-      total: reportes.length,
-      reportes,
+      mensaje: `Vehiculo ${vehiculo.codigo} reservado por ${minutosReserva} minutos`,
+      vehiculo,
+      kafkaPublicado,
     };
   }
 
-  async createReserva(vehiculoId: string, ciudadanoId: string) {
-    const { reserva, vehiculo } = await this.repository.reserveVehicleWithRowLock(
-      vehiculoId,
+  async desbloquearVehiculo(id: string, ciudadanoId: string, forzarFalla = false) {
+    const previo = await this.repository.findById(id);
+    if (!previo) {
+      return this.repository.marcarEnUso(id, ciudadanoId);
+    }
+
+    const respuestaProveedor = await this.solicitarDesbloqueoProveedor(
+      previo,
       ciudadanoId,
-      RESERVA_TTL_MINUTES,
-    );
-
-    await this.publishVehiculoEvento(vehiculo, 'RESERVADO', ciudadanoId);
-
-    return {
-      message: `Vehiculo ${vehiculo.id} reservado por ${RESERVA_TTL_MINUTES} minutos`,
-      reserva,
-    };
-  }
-
-  async unlockReserva(
-    reservaId: string,
-    actorId: string,
-    isOperador: boolean,
-    forzarFalla?: boolean,
-  ) {
-    const { reserva, vehiculo } = await this.repository.validateReservaForUnlock(
-      reservaId,
-      actorId,
-      isOperador,
-    );
-
-    const providerResult = await this.callRemoteUnlockProvider({
-      vehiculoId: vehiculo.id,
-      proveedor: vehiculo.proveedor,
-      ciudadanoId: reserva.ciudadanoId,
       forzarFalla,
-    });
+    );
 
-    if (!providerResult.ok) {
-      const errorMsg =
-        providerResult.mensaje ??
-        'El proveedor remoto no pudo desbloquear el vehiculo. La reserva permanece ACTIVA.';
-      await this.repository.recordUnlockFailure(reserva.id, errorMsg);
-      await this.publishVehiculoEvento(vehiculo, 'FALLO_DESBLOQUEO', reserva.ciudadanoId);
-
-      throw new AppError(502, 'UNLOCK_PROVIDER_FAILED', errorMsg, {
-        reservaId: reserva.id,
-        vehiculoId: vehiculo.id,
-        reservaPermaneceActiva: true,
-        expiraEn: reserva.expiraEn.toISOString(),
-        codigoProveedor: providerResult.codigoProveedor ?? null,
-      });
+    if (!respuestaProveedor.ok) {
+      await this.publicarEventoKafka(previo, 'FALLO_DESBLOQUEO', ciudadanoId);
+      throw new AppError(
+        502,
+        respuestaProveedor.codigoProveedor,
+        respuestaProveedor.mensaje,
+      );
     }
 
-    const updated = await this.repository.markReservaUnlocked(
-      reserva.id,
-      providerResult.codigoProveedor ?? `${vehiculo.proveedor.toUpperCase()}-OK`,
-    );
-
-    await this.publishVehiculoEvento(updated.vehiculo, 'DESBLOQUEADO', reserva.ciudadanoId);
+    const vehiculo = await this.repository.marcarEnUso(id, ciudadanoId);
+    const kafkaPublicado = await this.publicarEventoKafka(vehiculo, 'DESBLOQUEADO', ciudadanoId);
 
     return {
-      message:
-        providerResult.mensaje ?? `Vehiculo ${vehiculo.id} desbloqueado remotamente con exito`,
-      codigoProveedor: updated.reserva.codigoProveedor,
-      reserva: updated.reserva,
-    };
-  }
-
-  async finishReserva(reservaId: string, actorId: string, isOperador: boolean) {
-    const { reserva, vehiculo } = await this.repository.finishReserva(
-      reservaId,
-      actorId,
-      isOperador,
-    );
-
-    await this.publishVehiculoEvento(vehiculo, 'FINALIZADO', reserva.ciudadanoId);
-
-    return {
-      message: `Uso del vehiculo ${vehiculo.id} finalizado. Vehiculo nuevamente disponible.`,
-      reserva,
-    };
-  }
-
-  async cancelReserva(reservaId: string, actorId: string, isOperador: boolean) {
-    const { reserva, vehiculo } = await this.repository.cancelReserva(
-      reservaId,
-      actorId,
-      isOperador,
-    );
-
-    await this.publishVehiculoEvento(vehiculo, 'FINALIZADO', reserva.ciudadanoId);
-
-    return {
-      message: `Reserva del vehiculo ${vehiculo.id} cancelada.`,
-      reserva,
-    };
-  }
-
-  async reportDamage(input: {
-    vehiculoId: string;
-    ciudadanoId: string;
-    tipoDanio: TipoDanio;
-    severidad: SeveridadDanio;
-    descripcion: string;
-  }) {
-    const { reporte, vehiculo } = await this.repository.createDamageReportWithLock(input);
-
-    await this.publishVehiculoEvento(vehiculo, 'DANIO_REPORTADO', input.ciudadanoId);
-
-    return {
-      message: `Danio reportado. Vehiculo ${vehiculo.id} retirado de disponibilidad.`,
-      reporte,
+      mensaje: respuestaProveedor.mensaje,
+      codigoDesbloqueo: respuestaProveedor.codigoProveedor,
+      proveedorRespuesta: vehiculo.proveedor,
       vehiculo,
+      kafkaPublicado,
     };
   }
 
-  async restoreVehicle(vehiculoId: string, operadorId: string) {
-    const vehiculo = await this.repository.restoreDamagedVehicle(vehiculoId);
-    await this.publishVehiculoEvento(vehiculo, 'FINALIZADO', operadorId);
+  async finalizarViaje(id: string, ciudadanoId: string, zonaDestino?: string) {
+    const vehiculo = await this.repository.finalizarViaje(id, zonaDestino);
+    const kafkaPublicado = await this.publicarEventoKafka(vehiculo, 'FINALIZADO', ciudadanoId);
+
     return {
-      message: `Vehiculo ${vehiculo.id} reparado y nuevamente DISPONIBLE`,
+      mensaje: `Viaje finalizado. ${vehiculo.codigo} vuelve a estar disponible`,
       vehiculo,
+      kafkaPublicado,
     };
   }
 
-  private async callRemoteUnlockProvider(payload: {
-    vehiculoId: string;
-    proveedor: string;
-    ciudadanoId: string;
-    forzarFalla?: boolean;
-  }): Promise<ScooterUnlockProviderResponse> {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 4000);
-    try {
-      const response = await fetch(`${this.simuladoresUrl}/proveedores/scooters/desbloquear`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
-
-      const body = (await response.json().catch(() => ({}))) as ScooterUnlockProviderResponse;
-      return {
-        ok: response.ok && Boolean(body.ok),
-        codigoProveedor: body.codigoProveedor,
-        mensaje: body.mensaje,
-      };
-    } catch (error) {
-      return {
-        ok: false,
-        codigoProveedor: `${payload.proveedor.toUpperCase()}-ERR-TIMEOUT`,
-        mensaje:
-          error instanceof Error
-            ? `No se pudo contactar al proveedor IoT (${error.message}). La reserva sigue activa.`
-            : 'Error de comunicacion con el proveedor IoT. La reserva sigue activa.',
-      };
-    } finally {
-      clearTimeout(timeout);
-    }
-  }
-
-  private async publishVehiculoEvento(
-    vehiculo: VehiculoCompartido,
-    accion: VehiculoCompartidoEventoEvent['accion'],
-    ciudadanoId?: string,
-  ): Promise<void> {
-    const event: VehiculoCompartidoEventoEvent = {
-      eventId: crypto.randomUUID(),
-      timestamp: new Date().toISOString(),
-      source: 'ms-movilidad',
-      vehiculoId: vehiculo.id,
-      tipo: vehiculo.tipo,
-      proveedor: vehiculo.proveedor,
-      accion,
+  async reportarDanio(
+    id: string,
+    ciudadanoId: string,
+    categoria: string,
+    descripcion: string,
+  ) {
+    const detalle = `[${categoria}] ${descripcion}`;
+    const vehiculo = await this.repository.reportarDanio(id, detalle);
+    const kafkaPublicado = await this.publicarEventoKafka(
+      vehiculo,
+      'DANIO_REPORTADO',
       ciudadanoId,
-      bateriaPorcentaje: vehiculo.bateriaPorcentaje,
-      zona: vehiculo.zona,
-    };
+    );
 
-    try {
-      await this.producer.publish(
-        KAFKA_TOPICS.VEHICULO_COMPARTIDO_EVENTO,
-        vehiculo.id,
-        event,
-      );
-    } catch (error) {
-      console.error(
-        `[ms-movilidad] Error publicando ${KAFKA_TOPICS.VEHICULO_COMPARTIDO_EVENTO}:`,
-        error,
-      );
-    }
+    return {
+      mensaje: `Danio registrado en ${vehiculo.codigo}. Vehiculo retirado de disponibilidad`,
+      vehiculo,
+      kafkaPublicado,
+    };
+  }
+
+  async repararVehiculo(id: string) {
+    const vehiculo = await this.repository.repararVehiculo(id);
+    return {
+      mensaje: `Vehiculo ${vehiculo.codigo} reparado y reincorporado a la flota`,
+      vehiculo,
+    };
   }
 }

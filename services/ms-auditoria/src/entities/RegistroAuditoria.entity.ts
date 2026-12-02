@@ -1,18 +1,11 @@
-import {
-  Column,
-  CreateDateColumn,
-  Entity,
-  PrimaryGeneratedColumn,
-} from 'typeorm';
-
-@Entity({ name: 'registros_auditoria' })
-export class RegistroAuditoria {
-  @PrimaryGeneratedColumn('uuid')
-  id: string;
-
-  @Column({ type: 'varchar', length: 120, nullable: true })
-  referencia: string | null;
-
-  @CreateDateColumn({ name: 'creado_en', type: 'timestamptz' })
-  creadoEn: Date;
+export interface RegistroAuditoria {
+  secuencia: string;
+  evento_id: string;
+  tipo: 'bus.reenrutado' | 'tarifa.cambiada';
+  fecha: Date;
+  origen: string;
+  actor: string;
+  evento: Record<string, unknown>;
+  hash_anterior: string;
+  hash: string;
 }
