@@ -1,0 +1,50 @@
+@startuml Sequence_Reenrutamiento_UrbanFlow
+autonumber
+skinparam responseMessageBelowArrow true
+
+title Diagrama de Secuencia - Flujo de Re-enrutamiento Dinámico (< 10 s)
+
+actor "Conductor / GPS Bus" as GPS
+participant "Simuladores / Ingesta" as SIM
+queue "Apache Kafka\n(Event Bus)" as KAFKA
+participant "ms-telemetria\n(:3002)" as TEL
+participant "ms-congestion\n(:3007)" as CONG
+participant "ms-rutas\n(:3001)" as RUTAS
+database "Neo4j\n(Grafo Multimodal)" as NEO4J
+participant "ms-notificaciones\n(:3008)" as NOTIF
+participant "ms-auditoria\n(:3010)" as AUDIT
+actor "Ciudadano / Conductor\n(Web App SSE)" as UI
+
+== 1. Detección de Anomalía y Congestión ==
+GPS -> SIM : Envía coordenadas GPS (lat, lng, velocidad)
+SIM -> KAFKA : Publica evento [vehiculo.posicion]
+KAFKA -> TEL : Consume posición en tiempo real
+TEL -> TEL : Evalúa ETA vs horario planificado (retraso > 5 min)
+TEL -> KAFKA : Publica [bus.retrasado] (corredorId, retrasoMin)
+
+par Predicción de Congestión en Paralelo
+  KAFKA -> CONG : Consume [vehiculo.posicion] / [bus.retrasado]
+  CONG -> CONG : Cruza streaming con histórico S3/MinIO (ventana 30 min)
+  CONG -> KAFKA : Publica [congestion.prevista] (nivel: ALTO, tramoId)
+end
+
+== 2. Recálculo de Ruta Óptima (< 10 s) ==
+KAFKA -> RUTAS : Consume [bus.retrasado] y [congestion.prevista]
+activate RUTAS
+RUTAS -> NEO4J : Consulta grafo multimodal excluyendo nodo congestionado\n(Cypher shortestPath ponderado por tiempo/CO2)
+activate NEO4J
+NEO4J --> RUTAS : Retorna ruta alternativa y nuevos puntos de transbordo
+deactivate NEO4J
+RUTAS -> KAFKA : Publica [bus.reenrutado] (rutaOriginal, rutaNueva, latenciaMs < 10000)
+deactivate RUTAS
+
+== 3. Notificación en Vivo y Auditoría Regulatoria ==
+par Fan-out Asíncrono
+  KAFKA -> NOTIF : Consume [bus.reenrutado]
+  NOTIF -> UI : Push vía Server-Sent Events (SSE) / Alerta de desvío
+else Trazabilidad Regulatoria
+  KAFKA -> AUDIT : Consume [bus.reenrutado]
+  AUDIT -> AUDIT : Persiste registro inmutable con timestamp y motivo
+end
+
+@enduml
