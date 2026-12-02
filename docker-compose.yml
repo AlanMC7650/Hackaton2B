@@ -54,6 +54,7 @@ services:
     volumes:
       - pg_data:/var/lib/postgresql/data
       - ./infra/postgres/init-databases.sql:/docker-entrypoint-initdb.d/01-init-databases.sql:ro
+      - ./infra/postgres/02-roles.sql:/docker-entrypoint-initdb.d/02-roles.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${PG_USER:-urbanflow}"]
       interval: 5s
@@ -74,6 +75,7 @@ services:
     volumes:
       - ts_data:/var/lib/postgresql/data
       - ./infra/timescale/init-databases.sql:/docker-entrypoint-initdb.d/01-init-databases.sql:ro
+      - ./infra/timescale/02-roles.sql:/docker-entrypoint-initdb.d/02-roles.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${TS_USER:-urbanflow}"]
       interval: 5s
@@ -201,8 +203,8 @@ services:
       KAFKA_BROKERS: redpanda:9092
       DB_HOST: timescaledb
       DB_PORT: 5432
-      DB_USER: ${TS_USER:-urbanflow}
-      DB_PASSWORD: ${TS_PASSWORD:-urbanflow_pass}
+      DB_USER: svc_telemetria
+      DB_PASSWORD: svc_telemetria_pass
       DB_NAME: urbanflow_telemetria
     depends_on:
       timescaledb:
@@ -247,8 +249,8 @@ services:
       KAFKA_BROKERS: redpanda:9092
       DB_HOST: postgres
       DB_PORT: 5432
-      DB_USER: ${PG_USER:-urbanflow}
-      DB_PASSWORD: ${PG_PASSWORD:-urbanflow_pass}
+      DB_USER: svc_pagos
+      DB_PASSWORD: svc_pagos_pass
       DB_NAME: urbanflow_pagos
     depends_on:
       postgres:
@@ -275,8 +277,8 @@ services:
       KAFKA_BROKERS: redpanda:9092
       DB_HOST: postgres
       DB_PORT: 5432
-      DB_USER: ${PG_USER:-urbanflow}
-      DB_PASSWORD: ${PG_PASSWORD:-urbanflow_pass}
+      DB_USER: svc_auditoria
+      DB_PASSWORD: svc_auditoria_pass
       AUDIT_DB_USER: ${AUDIT_DB_USER:-auditor_app}
       AUDIT_DB_PASSWORD: ${AUDIT_DB_PASSWORD:-auditor_app_pass}
       DB_NAME: urbanflow_auditoria
@@ -305,8 +307,8 @@ services:
       KAFKA_BROKERS: redpanda:9092
       DB_HOST: postgres
       DB_PORT: 5432
-      DB_USER: ${PG_USER:-urbanflow}
-      DB_PASSWORD: ${PG_PASSWORD:-urbanflow_pass}
+      DB_USER: svc_semaforos
+      DB_PASSWORD: svc_semaforos_pass
       DB_NAME: urbanflow_semaforos
     depends_on:
       postgres:
@@ -330,8 +332,8 @@ services:
       KAFKA_BROKERS: redpanda:9092
       DB_HOST: postgres
       DB_PORT: 5432
-      DB_USER: ${PG_USER:-urbanflow}
-      DB_PASSWORD: ${PG_PASSWORD:-urbanflow_pass}
+      DB_USER: svc_movilidad
+      DB_PASSWORD: svc_movilidad_pass
       DB_NAME: urbanflow_movilidad
       SIMULADORES_URL: http://simuladores:3010
     depends_on:
@@ -359,8 +361,8 @@ services:
       KAFKA_BROKERS: redpanda:9092
       DB_HOST: timescaledb
       DB_PORT: 5432
-      DB_USER: ${TS_USER:-urbanflow}
-      DB_PASSWORD: ${TS_PASSWORD:-urbanflow_pass}
+      DB_USER: svc_congestion
+      DB_PASSWORD: svc_congestion_pass
       DB_NAME: urbanflow_congestion
       MINIO_ENDPOINT: http://minio:9000
       MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-urbanflow}
@@ -391,8 +393,8 @@ services:
       KAFKA_BROKERS: redpanda:9092
       DB_HOST: postgres
       DB_PORT: 5432
-      DB_USER: ${PG_USER:-urbanflow}
-      DB_PASSWORD: ${PG_PASSWORD:-urbanflow_pass}
+      DB_USER: svc_notificaciones
+      DB_PASSWORD: svc_notificaciones_pass
       DB_NAME: urbanflow_notificaciones
     depends_on:
       postgres:
@@ -416,8 +418,8 @@ services:
       KAFKA_BROKERS: redpanda:9092
       DB_HOST: timescaledb
       DB_PORT: 5432
-      DB_USER: ${TS_USER:-urbanflow}
-      DB_PASSWORD: ${TS_PASSWORD:-urbanflow_pass}
+      DB_USER: svc_analitica
+      DB_PASSWORD: svc_analitica_pass
       DB_NAME: urbanflow_analitica
     depends_on:
       timescaledb:
