@@ -50,7 +50,7 @@ services:
       POSTGRES_PASSWORD: ${PG_PASSWORD:-urbanflow_pass}
       POSTGRES_DB: postgres
     ports:
-      - "5432:5432"
+      - "${PG_PORT:-5434}:5432"
     volumes:
       - pg_data:/var/lib/postgresql/data
       - ./infra/postgres/init-databases.sql:/docker-entrypoint-initdb.d/01-init-databases.sql:ro
@@ -95,7 +95,6 @@ services:
       - "7687:7687"
     volumes:
       - neo4j_data:/data
-      - ./infra/neo4j:/var/lib/neo4j/import/seed:ro
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:7474 || exit 1"]
       interval: 10s
@@ -105,7 +104,7 @@ services:
       - urbanflow-net
 
   minio:
-    image: minio/minio:latest
+    image: cgr.dev/chainguard/minio:latest
     container_name: urbanflow-minio
     command: server /data --console-address ":9001"
     environment:
@@ -116,20 +115,18 @@ services:
       - "9001:9001"
     volumes:
       - minio_data:/data
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
     networks:
       - urbanflow-net
 
   minio-init:
-    image: minio/mc:latest
+    image: amazon/aws-cli:latest
     container_name: urbanflow-minio-init
     depends_on:
-      minio:
-        condition: service_healthy
+      - minio
+    environment:
+      AWS_ACCESS_KEY_ID: ${MINIO_ACCESS_KEY:-urbanflow}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_SECRET_KEY:-urbanflow_minio}
+      AWS_DEFAULT_REGION: us-east-1
     volumes:
       - ./infra/minio:/seed:ro
     entrypoint: ["/bin/sh", "/seed/init-datalake.sh"]
