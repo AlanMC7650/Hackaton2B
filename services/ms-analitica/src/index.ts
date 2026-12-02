@@ -3,10 +3,10 @@ import express from 'express';
 import { errorHandler, extractAuthContext } from '@urbanflow/shared';
 import { initDataSource } from './config/data-source';
 import { AnaliticaController } from './controllers/analitica.controller';
+import { startKafkaConsumers } from './kafka/consumers';
 import { AnaliticaRepository } from './repositories/analitica.repository';
 import { createAnaliticaRouter } from './routes/analitica.routes';
 import { AnaliticaService } from './services/analitica.service';
-import { startKafkaConsumers } from './kafka/consumers';
 
 const app = express();
 const PORT = Number(process.env.PORT ?? 3009);
@@ -33,7 +33,7 @@ app.use(errorHandler);
 
 async function bootstrap(): Promise<void> {
   app.listen(PORT, () => {
-    console.log('[ms-analitica] Listening on port ' + PORT);
+    console.log(`[ms-analitica] Listening on port ${PORT}`);
   });
 
   try {
@@ -43,7 +43,7 @@ async function bootstrap(): Promise<void> {
   }
 
   try {
-    await startKafkaConsumers();
+    await startKafkaConsumers(service);
   } catch (error) {
     console.error('[ms-analitica] Kafka consumer warning:', error);
   }
